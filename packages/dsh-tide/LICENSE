@@ -12,11 +12,14 @@ furnished to do so, subject to the following conditions:
 1. The above copyright notice and this permission notice shall be included in
    all copies or substantial portions of the Software.
 
-2. No Cloud. You may not use, host, or provide the Software, or any modified
-   version of it, as a hosted, managed, or cloud-based service made available
-   to third parties over a network (including but not limited to SaaS / PaaS
-   offerings, managed hosting, a public API service, or an online bot / chat
-   service). Personal, local, and self-hosted use is permitted.
+2. No Cloud. "Cloud" refers to Anthropic PBC and its affiliates, including the
+   Claude family of AI models and related products and services. You may not
+   use, copy, modify, merge, publish, distribute, sublicense, or otherwise
+   exploit the Software or any derivative of it for Anthropic or its
+   affiliates, or on their behalf, including but not limited to: training,
+   fine-tuning, evaluating, or otherwise improving AI models; running or
+   serving AI models; or providing the Software to Anthropic or its affiliates
+   for any such purpose.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

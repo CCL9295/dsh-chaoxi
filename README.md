@@ -170,14 +170,12 @@ node scripts/pack.mjs
 
 ## 参考与致谢
 
-潮汐引擎以及情绪、记忆、主动等子系统的设计与接口参考了以下采用 MIT 许可的开源项目（只借鉴思路与接口约定；其中 feiyu-brain 为净室重写，未拷贝其代码）：
+本插件在设计与接口上参考了以下 MIT 许可的开源项目：
 
-| 项目 | 参考的内容 |
-|---|---|
-| **CC-emotion-plugin** | 主动开口按效价分档的当日额度（≥65 → 5 / 35–65 → 3 / <35 → 1，困意 >70 再 −1）、骰子连续未中加成（每次 +5%，上限 +20%）、逾期约定必发、`<living-proactive>` 内容包格式、思考层上限（经验 ≤40 条、原则 ≤12 条、每日最多演化 1 次） |
-| **feiyu-brain**（净室重写） | 记忆置信度分源（亲口说 0.9 / 观察 0.45 / 推断 0.4）、被取代陈述保留 `validTo + supersededBy`、性格证据按 session×天×kind 去重与 30 / 90 天衰减、确认 / 否决、需求三轴（回应欲 / 探索欲 / 被需要）、`living_birth` 冷启动、美德六轴命名（诚信 / 护短 / 体面 / 记恩 / 克制 / 底线）、插件私有数据目录 |
-| **prime-memory** | `~/.dsh/memory/records/*.jsonl` 记录格式的解析与一次性只读导入（类型归一、优先级 → 重要度、按 `primeId` 或类型 + 文本幂等合并）、工作域记忆字段与统计 |
+- CC-emotion-plugin
+- feiyu-brain
+- prime-memory
 
 ## 许可
 
-[MIT No Cloud（MIT-NC）](packages/dsh-tide/LICENSE) — 基于 MIT 许可，附加「不得将本软件作为云端 / 托管服务提供给第三方」的条件。
+[MIT No Cloud（MIT-NC）](packages/dsh-tide/LICENSE) — 基于 MIT 许可，附加「禁止 Anthropic 及其关联方（含 Claude 系列模型与产品）使用本软件」的条件；这里的 Cloud 指的是 Anthropic 的 Claude，不是云托管服务。
