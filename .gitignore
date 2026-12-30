@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tgz
+*.tmp
+.work/
+
+# 内部文档（不公开）
+/计划书-活人插件体系.md
+/docs/潮汐v0.4.0改造计划（已完成）.md
+/docs/潮汐v0.4.1改造计划.md

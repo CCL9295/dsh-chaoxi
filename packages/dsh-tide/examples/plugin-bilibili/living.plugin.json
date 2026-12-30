@@ -1,0 +1,17 @@
+{
+  "id": "example.bilibili",
+  "name": "B站活动（示例骨架）",
+  "version": "0.1.0",
+  "description": "用户插件示例：填 activity 槽，演示「活动（刷 B 站）」插件的最小接口与自带页面。只用本地内存记录，不访问网络、不含任何平台协议。",
+  "living": ">=0.3.0",
+  "provides": ["activity"],
+  "consumes": ["physiology", "affect"],
+  "permissions": ["state:read", "inject"],
+  "entry": "./index.js",
+  "pages": [{ "id": "feed", "title": "B站活动", "order": 120 }],
+  "modeDefaults": {
+    "daily": { "enabled": true, "intensity": 0.4, "injectCap": 40 },
+    "roleplay": { "enabled": true, "intensity": 0.6, "injectCap": 40 },
+    "girlfriend": { "enabled": true, "intensity": 0.8, "injectCap": 40 }
+  }
+}
