@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 把单包 dsh-tide 用 npm pack 打成 tgz，输出到 dist/。
+ * 把单包 dsh-chaoxi 用 npm pack 打成 tgz，输出到 dist/。
  * 用法: node scripts/pack.mjs
  */
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -9,7 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const PKGS = ['dsh-tide']
+const PKGS = ['dsh-chaoxi']
 const DIST = path.join(ROOT, 'dist')
 const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
 const useNpmCli = existsSync(npmCli)

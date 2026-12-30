@@ -1,4 +1,4 @@
-# dsh-tide · 潮汐插件
+# dsh-chaoxi · 潮汐插件
 
 > **⚠️ 本插件还在测试阶段，不建议使用。**
 
@@ -60,21 +60,21 @@ node scripts/install.mjs --no-pnpm            # 跳过 pnpm，直接拷入 node_
 node scripts/install.mjs --dsh-home D:\x\.dsh --profile desktop
 ```
 
-安装脚本会：清理旧包残留 → 把 `packages/dsh-tide`（跳过 `test/`、`node_modules/`、`.git/`）复制到 `$DSH_HOME/plugins/dsh-tide` → 备份并改写 profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`）→ 用 DSH 自带 pnpm 离线安装（失败则退回手动拷入 `node_modules`）→ 校验必需文件。完成后**重启 DSH**。
+安装脚本会：清理旧包残留 → 把 `packages/dsh-chaoxi`（跳过 `test/`、`node_modules/`、`.git/`）复制到 `$DSH_HOME/plugins/dsh-chaoxi` → 备份并改写 profile 的 `package.json`（`dependencies` + `dsh.profile.bundles`）→ 用 DSH 自带 pnpm 离线安装（失败则退回手动拷入 `node_modules`）→ 校验必需文件。完成后**重启 DSH**。
 
 <details>
 <summary>手工安装</summary>
 
-1. 复制 `packages/dsh-tide` 到 `~/.dsh/plugins/dsh-tide`。
-2. 在 `~/.dsh/profiles/desktop/package.json` 的 `dependencies` 加 `"dsh-tide": "file:../../plugins/dsh-tide"`，`dsh.profile.bundles` 加 `"dsh-tide"`。
-3. 执行 `pnpm install`，或把包直接复制进 `profiles/desktop/node_modules/dsh-tide`。
+1. 复制 `packages/dsh-chaoxi` 到 `~/.dsh/plugins/dsh-chaoxi`。
+2. 在 `~/.dsh/profiles/desktop/package.json` 的 `dependencies` 加 `"dsh-chaoxi": "file:../../plugins/dsh-chaoxi"`，`dsh.profile.bundles` 加 `"dsh-chaoxi"`。
+3. 执行 `pnpm install`，或把包直接复制进 `profiles/desktop/node_modules/dsh-chaoxi`。
 
 </details>
 
 ### 卸载
 
 ```powershell
-node scripts/install.mjs --uninstall                # 移除 dsh-tide，保留 ~/.dsh/living 数据
+node scripts/install.mjs --uninstall                # 移除 dsh-chaoxi，保留 ~/.dsh/living 数据
 node scripts/install.mjs --uninstall --purge-data   # 连 ~/.dsh/living 一起删（配置、状态、记忆、日志）
 node scripts/install.mjs --uninstall --keep-plugins # 不删 ~/.dsh/plugins 里的源码
 ```
@@ -86,7 +86,7 @@ node scripts/install.mjs --uninstall --keep-plugins # 不删 ~/.dsh/plugins 里�
 1. 重启 DSH 后左侧出现「潮汐」图标，面板顶部 9 个页签；模式在面板标题行或「设置」里切换。
 2. 正常聊天即自动推进潮汐、收集性格证据、抽取约定 / 话题 / 账本、写入自研记忆；每轮按模式与插件开关注入。
 3. 想让她主动开口：到「主动」页打开总开关（默认试运行，只记录不发送）；正式发送需要宿主提供 `ctx.living.deliverProactive` 或安装通道插件。
-4. 写自己的插件：`node scripts/living-plugin.mjs validate examples/plugin-bilibili` → `add` → `enable`，或在「插件」页导入目录。接口见 [examples/plugin-bilibili/README.md](packages/dsh-tide/examples/plugin-bilibili/README.md)。
+4. 写自己的插件：`node scripts/living-plugin.mjs validate examples/plugin-bilibili` → `add` → `enable`，或在「插件」页导入目录。接口见 [examples/plugin-bilibili/README.md](packages/dsh-chaoxi/examples/plugin-bilibili/README.md)。
 
 ## 配置摘要
 
@@ -109,7 +109,7 @@ node scripts/install.mjs --uninstall --keep-plugins # 不删 ~/.dsh/plugins 里�
 ## 目录结构
 
 ```
-packages/dsh-tide/
+packages/dsh-chaoxi/
   package.json  cordis.patch.yml  LICENSE
   index.js      宿主入口：注册 ctx.living、pre-step / session 事件、/api/living/* 路由、插件注册表与面板
   persona.js    人设：读取 persona-studio 配置与自定义 persona.json，按模式分节渲染
@@ -129,12 +129,12 @@ scripts/        install.mjs pack.mjs（仓库级脚本）
 
 ```powershell
 # 全部单元测试（14 套 90 例）
-node --test packages/dsh-tide/test/
+node --test packages/dsh-chaoxi/test/
 
 # 单文件
-node --test packages/dsh-tide/test/plugin.test.js
+node --test packages/dsh-chaoxi/test/plugin.test.js
 
-# 打包 → dist/dsh-tide-0.4.1.tgz（dist/ 不入库）
+# 打包 → dist/dsh-chaoxi-0.4.1.tgz（dist/ 不入库）
 node scripts/pack.mjs
 ```
 
@@ -178,4 +178,4 @@ node scripts/pack.mjs
 
 ## 许可
 
-[MIT No Cloud（MIT-NC）](packages/dsh-tide/LICENSE) — 基于 MIT 许可，附加「禁止 Anthropic 及其关联方（含 Claude 系列模型与产品）使用本软件」的条件；这里的 Cloud 指的是 Anthropic 的 Claude，不是云托管服务。
+[MITNC-1.1（MIT + No Capture License，前身即 MIT + No Claude）](packages/dsh-chaoxi/LICENSE) — 采用 [the-shop/mitnc](https://github.com/the-shop/mitnc) 的正式许可文本（SPDX：`LicenseRef-MITNC-1.1`，source-available，非 OSI 开源）：对其他人保留 MIT 式的使用、修改、分发与商业授权，同时把 Anthropic 这类被列入 Excluded Party 的 AI 厂商（含其模型、爬虫、训练 / 评测流程）排除在授权之外，并保留全部文本与数据挖掘权利。

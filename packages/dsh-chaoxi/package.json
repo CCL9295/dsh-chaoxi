@@ -1,0 +1,76 @@
+{
+  "name": "dsh-chaoxi",
+  "version": "0.4.1",
+  "description": "DSH 潮汐插件（单包）：潮汐引擎（情绪 v2 + OCC 四维 + 17 激素 + 自定义激素）+ 一切皆插件的槽位体系 + 双域统一记忆（角色/工作，可导入 prime-memory 记录）+ 世界层 + 主动 outbox/通道 + 性格/关系/自我 + 三档模式 + /api/living/* 路由 + 潮汐/记忆/世界/主动/人设/自我/插件/设置 面板",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./persona": "./persona.js",
+    "./shared/schema": "./shared/schema.js",
+    "./shared/store": "./shared/store.js",
+    "./shared/affect": "./shared/affect.js",
+    "./shared/episode": "./shared/episode.js",
+    "./shared/mask": "./shared/mask.js",
+    "./shared/physiology": "./shared/physiology.js",
+    "./shared/hormones": "./shared/hormones.js",
+    "./shared/cycle": "./shared/cycle.js",
+    "./shared/circadian": "./shared/circadian.js",
+    "./shared/behavior": "./shared/behavior.js",
+    "./shared/workguard": "./shared/workguard.js",
+    "./shared/thinking": "./shared/thinking.js",
+    "./shared/recall": "./shared/recall.js",
+    "./shared/traits": "./shared/traits.js",
+    "./shared/promises": "./shared/promises.js",
+    "./shared/topics": "./shared/topics.js",
+    "./shared/empathy": "./shared/empathy.js",
+    "./shared/ledger": "./shared/ledger.js",
+    "./shared/proactive": "./shared/proactive.js",
+    "./shared/self": "./shared/self.js",
+    "./shared/desire": "./shared/desire.js",
+    "./shared/birth": "./shared/birth.js",
+    "./shared/virtue": "./shared/virtue.js",
+    "./shared/growth": "./shared/growth.js",
+    "./shared/imagine": "./shared/imagine.js",
+    "./shared/invariants": "./shared/invariants.js",
+    "./shared/body": "./shared/body.js",
+    "./shared/sections": "./shared/sections.js",
+    "./plugins/slots": "./plugins/slots.js",
+    "./plugins/registry": "./plugins/registry.js",
+    "./plugins/official": "./plugins/official/index.js",
+    "./package.json": "./package.json",
+    "./shared/occ": "./shared/occ.js",
+    "./shared/llm": "./shared/llm.js",
+    "./shared/world": "./shared/world.js"
+  },
+  "files": [
+    "index.js",
+    "persona.js",
+    "client.js",
+    "shared",
+    "plugins",
+    "examples",
+    "scripts",
+    "cordis.patch.yml",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "id": "dsh-chaoxi",
+    "name": "潮汐",
+    "version": "0.4.1",
+    "permissions": "系统提示注入（每轮动态段）、会话级状态/记忆存储、同源 HTTP 路由、只读 persona-studio/config.json、客户端槽位（sidebar.panellist / main / conversation.input.left）",
+    "client": {
+      "platform": "web",
+      "immediately": true
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

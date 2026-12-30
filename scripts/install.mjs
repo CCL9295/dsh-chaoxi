@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * dsh-tide 安装 / 卸载脚本（单包 dsh-tide）
+ * dsh-chaoxi 安装 / 卸载脚本（单包 dsh-chaoxi）
  *
- * 安装：清理旧包残留（dsh-living / dsh-living-core / persona / ui）→ 把 packages/dsh-tide 复制到
- *       $DSH_HOME/plugins/dsh-tide，写入 profile 的 dependencies 与 dsh.profile.bundles，
+ * 安装：清理旧包残留（dsh-living / dsh-living-core / persona / ui）→ 把 packages/dsh-chaoxi 复制到
+ *       $DSH_HOME/plugins/dsh-chaoxi，写入 profile 的 dependencies 与 dsh.profile.bundles，
  *       再调 DSH 自带的 pnpm 离线安装（失败则退回手动拷入 node_modules）。
- * 卸载：还原 profile package.json 备份（或只剔除 dsh-tide 与旧三包条目），删除 plugins /
- *       node_modules 里的 dsh-tide 与旧三包残留，可选 --purge-data 一并删除 $DSH_HOME/living。
+ * 卸载：还原 profile package.json 备份（或只剔除 dsh-chaoxi 与旧三包条目），删除 plugins /
+ *       node_modules 里的 dsh-chaoxi 与旧三包残留，可选 --purge-data 一并删除 $DSH_HOME/living。
  *
  * 用法：
  *   node scripts/install.mjs [--dry-run] [--no-pnpm] [--dsh-home <dir>] [--profile <name>] [--pnpm-cjs <file>]
@@ -19,7 +19,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const PKGS = ['dsh-tide']
+const PKGS = ['dsh-chaoxi']
 const LEGACY = ['dsh-living', 'dsh-living-core', 'dsh-living-persona', 'dsh-living-ui']
 const REQUIRED = ['package.json', 'cordis.patch.yml', 'index.js', 'persona.js', 'client.js']
 const BACKUP = 'package.json.bak-dsh-living'
@@ -142,7 +142,7 @@ function install(o) {
   const nextText = `${JSON.stringify(json, null, 2)}\n`
   const bak = path.join(profileDir, BACKUP)
   console.log(`  ${o.dryRun ? '将备份' : '备份'} package.json → ${BACKUP}（若尚不存在）`)
-  console.log(`  ${o.dryRun ? '将写入' : '写入'} dependencies（file:../../plugins/dsh-tide）与 dsh.profile.bundles（并入 dsh-tide，清掉旧三包条目）`)
+  console.log(`  ${o.dryRun ? '将写入' : '写入'} dependencies（file:../../plugins/dsh-chaoxi）与 dsh.profile.bundles（并入 dsh-chaoxi，清掉旧三包条目）`)
   if (!o.dryRun) {
     if (!existsSync(bak)) writeFileSync(bak, original, 'utf8')
     writeFileSync(pj, nextText, 'utf8')
@@ -213,7 +213,7 @@ function uninstall(o) {
   const pj = path.join(profileDir, 'package.json')
   const bak = path.join(profileDir, BACKUP)
   const all = [...PKGS, ...LEGACY]
-  console.log(`${o.dryRun ? '[dry-run] ' : ''}卸载 dsh-tide（profile: ${profileDir}）`)
+  console.log(`${o.dryRun ? '[dry-run] ' : ''}卸载 dsh-chaoxi（profile: ${profileDir}）`)
   if (existsSync(pj)) {
     if (existsSync(bak)) {
       console.log(`  ${o.dryRun ? '将还原' : '还原'} package.json ← ${BACKUP}`)
@@ -223,7 +223,7 @@ function uninstall(o) {
       if (json.dependencies) for (const pkg of all) delete json.dependencies[pkg]
       const bundles = json.dsh?.profile?.bundles
       if (Array.isArray(bundles)) json.dsh.profile.bundles = bundles.filter((b) => !all.includes(b))
-      console.log(`  ${o.dryRun ? '将剔除' : '剔除'} package.json 中的 dsh-tide（及旧三包）依赖与 bundles 条目`)
+      console.log(`  ${o.dryRun ? '将剔除' : '剔除'} package.json 中的 dsh-chaoxi（及旧三包）依赖与 bundles 条目`)
       if (!o.dryRun) writeFileSync(pj, `${JSON.stringify(json, null, 2)}\n`, 'utf8')
     }
   } else {
