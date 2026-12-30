@@ -40,7 +40,7 @@ import { officialPluginDefs, learnThinking } from './plugins/official/index.js'
 
 export const name = 'living'
 export const inject = ['systemPrompt', 'webServer']
-export const VERSION = '0.4.1.1'
+export const VERSION = '0.4.1'
 
 /** v0.4.1：输入框模式切换 chip 已废弃，宿主侧开关恒为关闭。 */
 export function modeChipEnabled() { return false }

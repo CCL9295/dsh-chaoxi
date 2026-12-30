@@ -6,7 +6,7 @@
 
 全部计算在本地以确定性方式完成，**默认路径不调用任何模型**；状态与配置只写本机 `~/.dsh/living/`。原生 ESM、单包、零外部运行时依赖。
 
-> 当前版本：**v0.4.1.1** ｜ 三档模式（日常 / 角色扮演 / 女友）｜ 9 页签面板 ｜ 潮汐盘
+> 当前版本：**v0.4.1** ｜ 三档模式（日常 / 角色扮演 / 女友）｜ 9 页签面板 ｜ 潮汐盘
 
 ---
 
@@ -134,7 +134,7 @@ node --test packages/dsh-chaoxi/test/
 # 单文件
 node --test packages/dsh-chaoxi/test/plugin.test.js
 
-# 打包 → dist/dsh-chaoxi-0.4.1.1.tgz（dist/ 不入库）
+# 打包 → dist/dsh-chaoxi-0.4.1.tgz（dist/ 不入库）
 node scripts/pack.mjs
 ```
 
@@ -178,7 +178,7 @@ node scripts/pack.mjs
 
 ## 版本号规则
 
-日常小改动按 `v0.4.1.x` 递增（`0.4.1.1` → `0.4.1.2` → …）；只有明确要求时才升位：`v0.4.2`（次版本）、`v0.5.0`（小版本）、`v1.0.0`（大版本）。
+版本号固定三位 `vX.Y.Z`。当前为 `v0.4.1`。之后的小改动 / bug 修复每提交一次，自动把最后一位 +1（`v0.4.1` → `v0.4.2` → `v0.4.3` …）；只有明确指定前两位时才升位（如 `v0.5.0`、`v1.0.0`）。
 
 ## 许可
 [MITNC-1.1（MIT + No Capture License，前身即 MIT + No Claude）](packages/dsh-chaoxi/LICENSE) — 采用 [the-shop/mitnc](https://github.com/the-shop/mitnc) 的正式许可文本（SPDX：`LicenseRef-MITNC-1.1`，source-available，非 OSI 开源）：对其他人保留 MIT 式的使用、修改、分发与商业授权，同时把 Anthropic 这类被列入 Excluded Party 的 AI 厂商（含其模型、爬虫、训练 / 评测流程）排除在授权之外，并保留全部文本与数据挖掘权利。

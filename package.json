@@ -1,7 +1,7 @@
 {
   "name": "dsh-chaoxi",
   "private": true,
-  "version": "0.4.1.1",
+  "version": "0.4.1",
   "description": "DSH 潮汐插件（单包）：潮汐引擎（情绪/生理/自定义激素）+ 一切皆插件的槽位体系 + 双域统一记忆（角色/工作，吸收 prime-memory 导入）+ 世界层 + 主动 outbox/通道 + 关系/自我 + 界面",
   "type": "module",
   "scripts": {

@@ -1,4 +1,4 @@
-/* dsh-chaoxi · 浏览器半边（v0.4.1.1）
+/* dsh-chaoxi · 浏览器半边（v0.4.1）
  * 界面：
  *   1) 左侧栏「潮汐」：sidebar.panellist（图标）+ main（面板 key:'living'）
  * 视觉：只用宿主主题变量 + 局部潮汐强调色（青/玫/金/靛），跟随明暗；核心是一张可交互的「潮汐盘」。
@@ -773,7 +773,7 @@ window.__ModuleLoader__.load({
           h("div", { className: "liv-headrow" },
             h("div", { className: "liv-logo" }, h(Icon)),
             h("div", { className: "liv-grow", style: { minWidth: 0 } },
-              h("div", { className: "liv-title", role: "heading", "aria-level": 1 }, LABEL_PANEL, h("span", { className: "liv-ver" }, "v" + ((d && d.version) || "0.4.1.1"))),
+              h("div", { className: "liv-title", role: "heading", "aria-level": 1 }, LABEL_PANEL, h("span", { className: "liv-ver" }, "v" + ((d && d.version) || "0.4.1"))),
               h("div", { className: "liv-statusline", title: status, role: "status", "aria-live": "polite" },
                 h("span", { className: "liv-dot" + (s.error ? " bad" : ""), "aria-hidden": "true" }),
                 h("span", null, status)

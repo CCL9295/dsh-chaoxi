@@ -1,6 +1,6 @@
 {
   "name": "dsh-chaoxi",
-  "version": "0.4.1.1",
+  "version": "0.4.1",
   "description": "DSH 潮汐插件（单包）：潮汐引擎（情绪 v2 + OCC 四维 + 17 激素 + 自定义激素）+ 一切皆插件的槽位体系 + 双域统一记忆（角色/工作，可导入 prime-memory 记录）+ 世界层 + 主动 outbox/通道 + 性格/关系/自我 + 三档模式 + /api/living/* 路由 + 潮汐/记忆/世界/主动/人设/自我/插件/设置 面板",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -63,7 +63,7 @@
     "manifestVersion": 1,
     "id": "dsh-chaoxi",
     "name": "潮汐",
-    "version": "0.4.1.1",
+    "version": "0.4.1",
     "permissions": "系统提示注入（每轮动态段）、会话级状态/记忆存储、同源 HTTP 路由、只读 persona-studio/config.json、客户端槽位（sidebar.panellist / main / conversation.input.left）",
     "client": {
       "platform": "web",
