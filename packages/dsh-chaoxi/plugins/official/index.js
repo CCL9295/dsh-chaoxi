@@ -60,9 +60,9 @@ export function officialPluginDefs(host) {
           const custom = Array.isArray(pcfg.customHormones) ? pcfg.customHormones : []
           const evt = classifyEvent(userText)
           st.affect = ensureAffectV2(st.affect, n)
-          const bias = hormoneBias(st.physio?.hormones, st.physio?.cycle, st.physio?.needs, null, custom)
-          st.affect = advanceAffect(st.affect, n, { bias })
           st.physio = advancePhysio(st.physio, n, pcfg, st.affect)
+          const bias = hormoneBias(st.physio?.hormones, st.physio?.cycle, st.physio?.needs, custom)
+          st.affect = advanceAffect(st.affect, n, { bias })
           const beforeEvents = (st.affect.events || []).slice()
           st.affect = applyAffectEvent(st.affect, evt, n)
           st.physio = applyEventToPhysio(st.physio, evt.type, evt.intensity, n, { events: beforeEvents, customHormones: custom })
@@ -262,9 +262,10 @@ export function officialPluginDefs(host) {
         },
         async remember(sessionId, entry, now = Date.now()) {
           const scope = entry?.scope === 'work' ? 'work' : 'character'
+          const imp = entry.importance ?? (entry.important === true ? 0.8 : 0.7)
           if (scope === 'work') {
             let work = await this.readWork()
-            const r = recall.addWorkRecord(work, { type: entry.type || 'fact', text: entry.text, important: entry.important === true, importance: entry.importance ?? 0.7, source: 'user_said', now, scene: entry.scene || '', meta: { manual: true } })
+            const r = recall.addWorkRecord(work, { type: entry.type || 'fact', text: entry.text, important: entry.important === true, importance: imp, source: 'user_said', now, scene: entry.scene || '', meta: { manual: true } })
             work = r.mem
             if (typeof host.writeWorkMemory === 'function') await host.writeWorkMemory(work)
             return { scope: 'work', summary: recall.workSummary(work), claim: r.claim }
@@ -273,7 +274,7 @@ export function officialPluginDefs(host) {
           const kind = entry?.kind === 'episode' ? 'episode' : 'claim'
           let rec
           if (kind === 'episode') { const r = recall.addEpisode(mem, { text: entry.text, importance: entry.importance ?? 0.6, now }); mem = r.mem; rec = r.episode }
-          else { const r = recall.addClaim(mem, { text: entry.text, predicate: entry.predicate || 'note', object: entry.object || '', importance: entry.importance ?? 0.7, important: entry.important === true, now }); mem = r.mem; rec = r.claim }
+          else { const r = recall.addClaim(mem, { text: entry.text, predicate: entry.predicate || 'note', object: entry.object || '', importance: imp, important: entry.important === true, now }); mem = r.mem; rec = r.claim }
           if (typeof host.writeMemory === 'function') await host.writeMemory(sessionId, mem)
           return { scope: 'character', summary: recall.memorySummary(mem), claim: rec }
         },
@@ -334,7 +335,14 @@ export function officialPluginDefs(host) {
         girlfriend: { enabled: true, intensity: 1.0, injectCap: 80 },
       },
       impl: {
-        async read(sessionId) { return await host.getState(sessionId) },
+        async read(sessionId) {
+          const st = await host.getState(sessionId)
+          if (typeof host.readContinuity === 'function') {
+            const shared = await host.readContinuity()
+            if (shared && typeof shared === 'object') st.continuity = shared
+          }
+          return st
+        },
         format(st, turn) {
           const cfg = cfgOf(host)
           const now = turn?.now ?? Date.now()
@@ -345,14 +353,20 @@ export function officialPluginDefs(host) {
           if (cfg.continuity?.inject === true || turn?.mode === 'girlfriend') { const l = formatContinuityLine(st?.continuity, now); if (l) lines.push(l) }
           return lines.join('\n')
         },
-        async observe({ sessionId, userText, now }) {
+        async observe({ sessionId, userText, now, turn }) {
           const n = now ?? Date.now()
           const st = await host.getState(sessionId)
           const evt = classifyEvent(userText)
           st.promises = expirePromises(extractPromises(st.promises, userText, n), n)
           st.topics = observeTopics(st.topics, userText, n)
           st.ledger = observeLedger(st.ledger, userText, evt, n)
-          st.continuity = touchContinuity(st.continuity, { userText, topics: st.topics, now: n })
+          let baseContinuity = st.continuity
+          if (typeof host.readContinuity === 'function') {
+            const shared = await host.readContinuity()
+            if (shared && typeof shared === 'object') baseContinuity = shared
+          }
+          st.continuity = touchContinuity(baseContinuity, { userText, topics: st.topics, withName: typeof turn?.withName === 'string' ? turn.withName : '', now: n })
+          if (typeof host.writeContinuity === 'function') await host.writeContinuity(st.continuity)
           await host.saveState(sessionId, st)
         },
       },
@@ -453,8 +467,7 @@ export function officialPluginDefs(host) {
           const n = now ?? Date.now()
           const r = await host.worldTick(sessionId, n)
           if (r && Array.isArray(r.added) && r.added.length && typeof host.readMemory === 'function' && typeof host.writeMemory === 'function') {
-            const st = await host.getState(sessionId)
-            if (st && st.task?.kind === 'task') return { added: r.added.length, skippedMemory: true }
+            if (turn?.task?.kind === 'task') return { added: r.added.length, skippedMemory: true }
             let mem = recall.normalizeMemory(await host.readMemory(sessionId))
             for (const ev of r.added) {
               const text = `${ev.period || '日常'}：${ev.text || ''}`.slice(0, 80)
@@ -502,7 +515,9 @@ export function officialPluginDefs(host) {
           }
           // 每 12 轮复盘 → 成长卡 → 美德轴漂移
           if (shouldReview(st, 12)) {
-            const review = makeReview(st, n)
+            let memory = null
+            try { if (typeof host.readMemory === 'function') memory = await host.readMemory(sessionId) } catch { memory = null }
+            const review = makeReview(st, n, memory)
             const r = applyReview(st, review, n)
             st.growth = r.growth
             if (r.virtue) st.virtue = r.virtue

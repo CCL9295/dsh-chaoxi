@@ -61,10 +61,11 @@ export function classifyTurn(userText) {
   const t = scoreOf(TASK_PATTERNS, text)
   const c = scoreOf(CHAT_PATTERNS, text)
   // 很短的句子（≤6 字）除非带代码/文件特征，否则按闲聊
+  const short = [...text].length <= 6
   const hardCode = /```/.test(text) || /[A-Za-z0-9_]+\.(js|ts|py|json|md|sh)\b/.test(text)
   let kind = 'chat'
   if (hardCode) kind = 'task'
-  else if (t.score >= TASK_THRESHOLD && t.score > c.score) kind = 'task'
+  else if (!short && t.score >= TASK_THRESHOLD && t.score > c.score) kind = 'task'
   const dominant = kind === 'task' ? t : c
   return {
     kind,

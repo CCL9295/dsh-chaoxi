@@ -23,8 +23,8 @@ export function needAxes(state, now = Date.now()) {
   const lastUser = Number(state?.lastUserAt ? Date.parse(state.lastUserAt) : NaN)
   const waitH = Number.isFinite(lastUser) ? clamp((now - lastUser) / 3600000, 0, 3) / 3 : 0.4
   const respond = clamp(0.55 * norm01(a.social ?? 0.4) + 0.25 * norm01(a.affection ?? 0.3) + 0.2 * waitH, 0, 1) * 100
-  const explore = clamp(0.45 * norm01(a.playfulness ?? 0.3) + 0.25 * (1 - norm01(a.anxiety ?? 0.05)) + 0.15 * norm01(ph?.hormones?.dopamine ?? 30) + 0.15 * clamp(topics / 3, 0, 1), 0, 1) * 100
-  const needed = clamp(0.4 * norm01(a.affection ?? 0.3) + 0.3 * clamp(threads / 2, 0, 1) + 0.3 * clamp(num(ph?.vitals?.security ?? ph?.security ?? 50, 50) / 100, 0, 1), 0, 1) * 100
+  const explore = clamp(0.45 * norm01(a.playfulness ?? 0.3) + 0.25 * (1 - norm01(a.anxiety ?? 0.05)) + 0.15 * norm01(ph?.hormones?.dopamine ?? 0.3) + 0.15 * clamp(topics / 3, 0, 1), 0, 1) * 100
+  const needed = clamp(0.4 * norm01(a.affection ?? 0.3) + 0.3 * clamp(threads / 2, 0, 1) + 0.3 * clamp(num(a.security ?? ph?.vitals?.security ?? ph?.security ?? 50, 50) / 100, 0, 1), 0, 1) * 100
   return { respond: r3(respond), explore: r3(explore), needed: r3(needed) }
 }
 

@@ -10,11 +10,11 @@
 import { readFileSync, promises as fsp } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { writeConfig, writePhysiology, readPhysiologySync, readState, readStateOrNew, writeState, removeState, appendLog, readTailLog, clearTodayLog, readPortrait, writePortrait, removePortrait, livingPaths, livingHome, safeSessionId, readMemory, writeMemory, removeMemory, atomicWriteJSON, readWorkMemory, writeWorkMemory, readMemoryModes, writeMemoryModes, readWorld, writeWorld, readOutbox, writeOutbox } from './shared/store.js'
+import { writeConfig, writePhysiology, readPhysiologySync, readState, readStateOrNew, writeState, removeState, appendLog, readTailLog, readDayLogInfo, clearTodayLogReport, readPortrait, writePortrait, removePortrait, livingPaths, livingHome, safeSessionId, readMemory, writeMemory, removeMemory, atomicWriteJSON, readWorkMemory, writeWorkMemory, readMemoryModes, writeMemoryModes, readWorld, writeWorld, readContinuity, writeContinuity, readOutbox, writeOutbox, localDayKey, imageSizeFromBuffer } from './shared/store.js'
 import { normalizeConfig, normalizeState, isMode, MODE, MODES, SCHEMA_VERSION } from './shared/schema.js'
-import { describeMood, ensureAffectV2, applyAffectEvent } from './shared/affect.js'
+import { describeMood, ensureAffectV2, applyAffectEvent, advanceAffect } from './shared/affect.js'
 import { padOf } from './shared/occ.js'
-import { applyEventToPhysio, formatTideLine, normalizePhysioConfig, createPhysio, normalizeCustomHormones, validateHormoneDraft } from './shared/physiology.js'
+import { applyEventToPhysio, advancePhysio, formatTideLine, normalizePhysioConfig, createPhysio, validateHormoneDraft, hormoneBias } from './shared/physiology.js'
 import { HORMONE_LABEL, HORMONE_HALF_LIFE_MIN } from './shared/hormones.js'
 import { outbound, influences } from './shared/behavior.js'
 import { ATTITUDE_SLOTS, WEAK_THINKING } from './shared/workguard.js'
@@ -30,16 +30,20 @@ import { addImagination, fadeImagination } from './shared/imagine.js'
 import { INVARIANTS } from './shared/invariants.js'
 import { qualifyProactive } from './shared/proactive.js'
 import { normalizeWorld, setWorldview, advanceWorld, todayEvents, recentDays } from './shared/world.js'
+import { normalizeCycle } from './shared/cycle.js'
 import { THINKING_ANALYZER_SYSTEM, addAnalyzerPrinciple } from './shared/thinking.js'
-import { attachPersona, summarizePersona, normalizeProfile, normalizeFieldFlags, ageFromBirthday, zodiacFromBirthday } from './persona.js'
-import { callLLM, parseModelJSON as parseDraftJSON } from './shared/llm.js'
+import { attachPersona, summarizePersona, ageFromBirthday, zodiacFromBirthday } from './persona.js'
+import { callLLM, parseModelJSON } from './shared/llm.js'
 import { createSlotRegistry } from './plugins/slots.js'
 import { createPluginRegistry } from './plugins/registry.js'
 import { officialPluginDefs, learnThinking } from './plugins/official/index.js'
 
 export const name = 'living'
 export const inject = ['systemPrompt', 'webServer']
-export const VERSION = '0.4.1'
+export const VERSION = '0.4.1.1'
+
+/** v0.4.1：输入框模式切换 chip 已废弃，宿主侧开关恒为关闭。 */
+export function modeChipEnabled() { return false }
 
 /** 注入槽位的拼接顺序（tone 通道里按这个顺序排；guard 走 task 通道）。 */
 const TONE_SLOTS = ['physiology', 'affect', 'body', 'memory', 'traits', 'relationship', 'empathy', 'thinking', 'self']
@@ -52,7 +56,6 @@ const CONTEXT_ORDER = 900
 
 /** 路由挂在 /api/living 下；全部走 webServer 的同源鉴权（默认 auth required）。 */
 const API_PREFIX = '/api/living'
-const ROUTE_PREFIX = '/api/living'
 
 function stripText(obj) {
   if (!obj || typeof obj !== 'object') return obj
@@ -68,20 +71,43 @@ function json(res, status, body) {
   res.end(text)
 }
 
+function httpError(status, message, code = '') {
+  const err = new Error(message)
+  err.status = status
+  if (code) err.code = code
+  return err
+}
+
+/**
+ * 读取并解析 JSON 请求体。超限/坏 JSON 通过 reject 交给路由外层统一返回 413/400，
+ * 不销毁 socket，也不提前结束响应，保证真实 HTTP 客户端能收到错误响应。
+ */
 function readBody(req, limit = 64 * 1024) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let size = 0
+    let tooLarge = false
+    let settled = false
     const chunks = []
+    const finish = (fn, v) => { if (!settled) { settled = true; fn(v) } }
     req.on('data', (c) => {
+      if (tooLarge) return
       const buf = Buffer.isBuffer(c) ? c : Buffer.from(String(c), 'utf8')
       size += buf.length
-      if (size > limit) { req.destroy(); resolve(null); return }
+      if (size > limit) {
+        tooLarge = true
+        chunks.length = 0
+        return
+      }
       chunks.push(buf)
     })
     req.on('end', () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')) } catch { resolve(null) }
+      if (tooLarge) return finish(reject, httpError(413, `请求体超过上限（${limit} 字节）`, 'BODY_TOO_LARGE'))
+      try { finish(resolve, JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')) } catch {
+        finish(reject, httpError(400, 'bad request', 'BODY_INVALID'))
+      }
     })
-    req.on('error', () => resolve(null))
+    req.on('error', () => finish(reject, httpError(400, 'bad request', 'BODY_INVALID')))
+    req.on('close', () => { if (!settled) finish(reject, httpError(400, 'bad request', 'BODY_INVALID')) })
   })
 }
 
@@ -132,6 +158,8 @@ export function apply(ctx, rawConfig) {
     async readWorld() { return normalizeWorld(await readWorld(paths), Date.now()) },
     async writeWorld(w) { return writeWorld(normalizeWorld(w, Date.now()), paths) },
     async worldTick(sessionId, now = Date.now()) { return worldTick(sessionId, now) },
+    async readContinuity() { return readContinuity(paths) },
+    async writeContinuity(c) { return writeContinuity(c, paths) },
     log(entry) { appendLog(entry, paths).catch(() => {}) },
     /** 主动消息真发送：text hook（ctx.living.sendProactiveMessage）→ 内置 session 通道（写 outbox，下一次 pre-step 注入）→ 自定义 channel（如宿主/外部适配器注册）。 */
     async deliverProactive(sessionId, message, why, opts = {}) {
@@ -232,11 +260,52 @@ export function apply(ctx, rawConfig) {
     return st.mode ?? cfg.defaultMode
   }
 
-  /** 把所有需要落盘的配置一次写盘（config.json + physiology.json）。 */
+  /** 进程内按 key 串行互斥（Promise 链完成后自动清理，不泄漏 Map 项）。 */
+  const locks = new Map()
+  function withLock(key, fn) {
+    const prev = locks.get(key) || Promise.resolve()
+    const run = prev.catch(() => {}).then(fn)
+    const tail = run.catch(() => {})
+    locks.set(key, tail)
+    return run.finally(() => { if (locks.get(key) === tail) locks.delete(key) })
+  }
+
+  /** 把所有需要落盘的配置一次写盘（config.json + physiology.json）；失败时回滚 config，成功后替换内存 cfg。 */
   async function persistConfig(next) {
-    await writeConfig(next, paths)
-    await writePhysiology(next.physio, paths)
+    const prevSnapshot = JSON.parse(JSON.stringify(cfg))
+    try {
+      await writeConfig(next, paths)
+      await writePhysiology(next.physio, paths)
+    } catch (err) {
+      try { await writeConfig(prevSnapshot, paths) } catch { /* 回滚失败保留错误给调用方 */ }
+      throw err
+    }
     Object.assign(cfg, next)
+  }
+
+  /** 统一推进一份会话状态：先推进生理，再把内置/自定义激素偏置注入情绪推进。 */
+  function advanceTideState(st, now = Date.now()) {
+    const pcfg = normalizePhysioConfig(cfg.physio)
+    const custom = pcfg.customHormones || []
+    const affect0 = ensureAffectV2(st.affect, now)
+    const physio = advancePhysio(st.physio, now, pcfg, affect0)
+    const bias = hormoneBias(physio?.hormones, physio?.cycle, physio?.needs, custom)
+    const affect = advanceAffect(affect0, now, { bias })
+    return { ...st, physio, affect }
+  }
+
+  /** 插件配置更新：串行执行，避免批量操作并发覆盖；写盘失败不会留下半改的内存配置。 */
+  function updatePluginConfig(id, mutate) {
+    return withLock('config', async () => {
+      const draft = JSON.parse(JSON.stringify(cfg.plugins || {}))
+      mutate(draft, id)
+      const next = normalizeConfig({ ...cfg, plugins: draft })
+      await persistConfig(next)
+      composed.clear()
+      lastInjection.clear()
+      emit({ kind: 'plugins' })
+      return listPlugins()
+    })
   }
 
   // ── v0.4 统一记忆 / 世界 / 主动 outbox / 通道 ───────────────────────────────
@@ -266,24 +335,20 @@ export function apply(ctx, rawConfig) {
   }
 
   async function worldTick(sessionId, now = Date.now()) {
-    const cur = normalizeWorld(await readWorld(paths), now)
-    const r = advanceWorld(cur, now)
-    await writeWorld(r.world, paths)
-    return { world: r.world, added: r.created, created: r.created }
+    return withLock('world', async () => {
+      const cur = normalizeWorld(await readWorld(paths), now)
+      const r = advanceWorld(cur, now)
+      await writeWorld(r.world, paths)
+      return { world: r.world, added: r.created, created: r.created }
+    })
   }
 
   /** 主动 outbox：未送达消息按会话排队；下一次 pre-step 注入并移除。 */
-  const outboxLocks = new Map()
   async function withOutbox(fn) {
-    const prev = outboxLocks.get('lock') || Promise.resolve()
-    let release
-    const p = new Promise((r) => { release = r })
-    outboxLocks.set('lock', prev.then(() => p))
-    await prev
-    try {
+    return withLock('outbox', async () => {
       const outbox = await readOutbox(paths)
       return await fn(outbox)
-    } finally { release() }
+    })
   }
   async function pushOutbox(sessionId, message, why = '') {
     return withOutbox(async (outbox) => {
@@ -315,9 +380,12 @@ export function apply(ctx, rawConfig) {
   function registerChannel(ch) {
     if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id.trim()) throw new Error('living: channel.id required')
     if (typeof ch.send !== 'function') throw new Error('living: channel.send required')
-    const rec = { id: ch.id.trim().slice(0, 64), name: String(ch.name || ch.id).slice(0, 80), kind: String(ch.kind || 'custom').slice(0, 32), send: ch.send }
+    const id = ch.id.trim().slice(0, 64)
+    if (id === 'session') throw new Error('living: channel.id "session" is reserved')
+    if (channels.has(id)) throw new Error(`living: channel.id already registered: ${id}`)
+    const rec = { id, name: String(ch.name || id).slice(0, 80), kind: String(ch.kind || 'custom').slice(0, 32), send: ch.send }
     channels.set(rec.id, rec)
-    return () => { channels.delete(rec.id) }
+    return () => { if (channels.get(rec.id) === rec) channels.delete(rec.id) }
   }
   function listChannels() {
     return [{ id: 'session', name: '会话内（outbox → 下一次 pre-step 注入）', kind: 'builtin', available: true }, ...[...channels.values()].map((c) => ({ id: c.id, name: c.name, kind: c.kind, available: true }))]
@@ -333,8 +401,9 @@ export function apply(ctx, rawConfig) {
     const ch = channels.get(channelId)
     if (!ch) throw new Error(`unknown channel: ${channelId}`)
     const r = await ch.send(sessionId, text, why)
-    appendLog({ kind: 'channel-send', sessionId, detail: { channel: channelId, ok: r !== false } }, paths).catch(() => {})
-    return { ok: r !== false, channel: channelId, delivered: r !== false, queued: false }
+    const delivered = r === true || r?.ok === true || r?.delivered === true
+    appendLog({ kind: 'channel-send', sessionId, detail: { channel: channelId, ok: delivered } }, paths).catch(() => {})
+    return { ok: delivered, channel: channelId, delivered, queued: false }
   }
   /** 立即投递：宿主的 ctx.living.sendProactiveMessage 钩子（注意避免自递归，调用方在 living 对象外）→ 指定 channel → 默认 outbox。 */
   async function sendProactiveNow(sessionId, message, why = '', opts = {}) {
@@ -607,6 +676,22 @@ export function apply(ctx, rawConfig) {
     effectiveConfig,
     effectiveMode,
     composeTurn,
+    composeTurnWith,
+    searchMemoryFor,
+    observeProviders,
+    primeTurn,
+    // 以下为接口约定承诺的平铺兼容门面（保留命名空间 API：memory/world/outbox/channels）。
+    readMemory: async (sessionId) => recall.normalizeMemory(await readMemory(sessionId, paths)),
+    writeMemory: async (sessionId, mem) => writeMemory(sessionId, recall.normalizeMemory(mem || {}), paths),
+    readWorkMemory: async () => recall.normalizeMemory((await readWorkMemory(paths)) || recall.createWorkMemory()),
+    writeWorkMemory: async (mem) => writeWorkMemory(recall.normalizeMemory(mem || {}), paths),
+    getMemoryMode: memoryModeOf,
+    readWorld: async (now = Date.now()) => normalizeWorld(await readWorld(paths), now),
+    writeWorld: async (w, now = Date.now()) => writeWorld(normalizeWorld(w, now), paths),
+    worldTick,
+    log(kind, detail = {}, sessionId = '') {
+      return appendLog({ kind: String(kind || 'plugin'), ...(safeSessionId(sessionId) ? { sessionId } : {}), detail: detail && typeof detail === 'object' ? detail : { value: detail } }, paths)
+    },
     /** 由本包 persona.js 的 attachPersona 覆盖：决定人设文本怎么拼。 */
     renderPersona: null,
     async state(sessionId) { return readStateOrNew(sessionId, paths) },
@@ -830,9 +915,9 @@ export function apply(ctx, rawConfig) {
   }
 
   async function reloadPlugins() {
+    // 先调用旧实现的 disposer，再保留运行期插件/自定义槽地重扫，最后逐个重新挂载。
+    for (const id of [...pluginDisposers.keys()]) unprovidePlugin(id)
     await pluginRegistry.scan()
-    slotRegistry.clear()
-    pluginDisposers.clear()
     for (const p of pluginRegistry.list()) providePlugin(pluginRegistry.get(p.id))
     composed.clear()
     lastInjection.clear()
@@ -841,7 +926,7 @@ export function apply(ctx, rawConfig) {
 
   function mountRoutes() {
     if (!server()) return
-    register('prefix', ROUTE_PREFIX, async (req, res) => {
+    register('prefix', API_PREFIX, async (req, res) => {
       const url = new URL(req.url || '/', 'http://localhost')
       const sub = url.pathname.slice(API_PREFIX.length).replace(/\/+$/, '') || '/'
       const sessionId = url.searchParams.get('sessionId') || ''
@@ -892,12 +977,20 @@ export function apply(ctx, rawConfig) {
           const allowed = ['defaultMode', 'markers', 'log', 'ui', 'plugins', 'panels', 'physio', 'memory', 'world', 'traits', 'promises', 'ledger', 'empathy', 'topics', 'continuity', 'proactive', 'thinking']
           const patch = {}
           for (const k of allowed) if (Object.prototype.hasOwnProperty.call(body, k)) patch[k] = body[k]
-          const next = normalizeConfig({ ...cfg, ...patch })
-          await persistConfig(next)
-          composed.clear()
-          lastInjection.clear()
-          emit({ kind: 'config' })
-          appendLog({ kind: 'config', detail: { keys: Object.keys(patch) } }, paths).catch(() => {})
+          // 对嵌套配置做一层子字段合并：部分传 { proactive: { baseProb } } 不会重置 quietStart 等兄弟字段。
+          const plain = (v) => v && typeof v === 'object' && !Array.isArray(v)
+          await withLock('config', async () => {
+            const merged = { ...cfg }
+            for (const [k, v] of Object.entries(patch)) {
+              merged[k] = plain(v) && plain(cfg[k]) ? { ...cfg[k], ...v } : v
+            }
+            const next = normalizeConfig(merged)
+            await persistConfig(next)
+            composed.clear()
+            lastInjection.clear()
+            emit({ kind: 'config' })
+            appendLog({ kind: 'config', detail: { keys: Object.keys(patch) } }, paths).catch(() => {})
+          })
           return json(res, 200, { ok: true, config: cfg })
         }
         // GET /api/living/persona  → 全量人设 + 简化人设
@@ -913,8 +1006,13 @@ export function apply(ctx, rawConfig) {
           const patch = {}
           if (typeof body.full === 'string') patch.full = body.full
           if (typeof body.summary === 'string') patch.summary = body.summary
-          if (body.profile && typeof body.profile === 'object' && !Array.isArray(body.profile)) patch.profile = normalizeProfile(body.profile)
-          if (body.fieldFlags && typeof body.fieldFlags === 'object' && !Array.isArray(body.fieldFlags)) patch.fieldFlags = normalizeFieldFlags(body.fieldFlags)
+          if (body.profile && typeof body.profile === 'object' && !Array.isArray(body.profile)) patch.profile = body.profile
+          if (body.fieldFlags && typeof body.fieldFlags === 'object' && !Array.isArray(body.fieldFlags)) {
+            // 只提交传进来的布尔键；缺省键由 writePersonaStore 与旧 flags 合并，避免把历史 false 重置为 true。
+            const partial = {}
+            for (const [k, v] of Object.entries(body.fieldFlags)) if (typeof v === 'boolean') partial[k] = v
+            patch.fieldFlags = partial
+          }
           const data = await ctx.living.savePersona(patch)
           composed.clear()
           lastInjection.clear()
@@ -931,7 +1029,9 @@ export function apply(ctx, rawConfig) {
           if (!full || !full.trim()) return json(res, 400, { ok: false, error: '没有人设原文' })
           try {
             const summary = await summarizePersona(ctx, full)
-            await ctx.living.savePersona({ summary })
+            const patch = { summary }
+            if (body && typeof body.full === 'string' && body.full.trim()) patch.full = body.full
+            await ctx.living.savePersona(patch)
             composed.clear()
             lastInjection.clear()
             emit({ kind: 'persona' })
@@ -949,9 +1049,14 @@ export function apply(ctx, rawConfig) {
           const { mode, scope } = body
           if (!isMode(mode)) return json(res, 400, { ok: false, error: 'bad mode' })
           if (scope === 'default') {
-            const next = normalizeConfig({ ...cfg, defaultMode: mode })
-            await persistConfig(next)
-            appendLog({ kind: 'set-default-mode', detail: { mode } }, paths).catch(() => {})
+            await withLock('config', async () => {
+              const next = normalizeConfig({ ...cfg, defaultMode: mode })
+              await persistConfig(next)
+              composed.clear()
+              lastInjection.clear()
+              emit({ kind: 'mode-default', mode })
+              appendLog({ kind: 'set-default-mode', detail: { mode } }, paths).catch(() => {})
+            })
             return json(res, 200, { ok: true, defaultMode: mode })
           }
           if (!safeSessionId(body.sessionId)) return json(res, 400, { ok: false, error: 'bad request' })
@@ -971,21 +1076,36 @@ export function apply(ctx, rawConfig) {
           processed.delete(body.sessionId)
           return json(res, 200, { ok: true })
         }
-        // GET /api/living/log?lines=50
+        // GET /api/living/log?lines=50&scope=today|all（默认仅本地自然日今天）
         if (sub === '/log' && req.method === 'GET') {
-          const n = Math.min(200, Math.max(1, Number(url.searchParams.get('lines')) || 50))
-          return json(res, 200, { ok: true, lines: await readTailLog(n, paths) })
+          const n = Math.min(500, Math.max(1, Number(url.searchParams.get('lines')) || 50))
+          const scope = url.searchParams.get('scope') === 'all' ? 'all' : 'today'
+          const now = new Date()
+          const day = localDayKey(now)
+          if (scope === 'all') {
+            const lines = await readTailLog(n, paths)
+            return json(res, 200, { ok: true, lines, scope, date: day, total: lines.length, files: [] })
+          }
+          const info = await readDayLogInfo(n, paths, day)
+          const nominal = path.join(paths.logDir, `${day}.jsonl`)
+          return json(res, 200, { ok: true, lines: info.lines, scope, date: day, total: info.total, file: info.files[0] || nominal, files: info.files })
         }
-        // DELETE /api/living/log  → 删当日日志，返回删除行数
+        // DELETE /api/living/log  → 删本地自然日今日日志，返回删除行数；部分失败明确报错
         if (sub === '/log' && req.method === 'DELETE') {
-          const removed = await clearTodayLog(paths)
-          appendLog({ kind: 'log-clear', detail: { removed } }, paths).catch(() => {})
-          return json(res, 200, { ok: true, removed })
+          const report = await clearTodayLogReport(paths, new Date())
+          if (!report.ok) {
+            return json(res, 500, { ok: false, removed: report.removed, date: localDayKey(new Date()), error: `部分日志清理失败：${report.error || '未知错误'}`, failedFiles: report.failedFiles })
+          }
+          return json(res, 200, { ok: true, removed: report.removed, date: localDayKey(new Date()), failedFiles: [] })
         }
         // ── 立绘 ────────────────────────────────────────────────────────────
         if (sub === '/portrait' && req.method === 'GET') {
           const p = await readPortrait(paths)
-          return json(res, 200, { ok: true, portrait: p })
+          const flat = p || { dataUrl: '', mime: '', width: 0, height: 0, updatedAt: null }
+          return json(res, 200, {
+            ok: true, dataUrl: flat.dataUrl || '', mime: flat.mime || '', width: flat.width || 0,
+            height: flat.height || 0, updatedAt: flat.updatedAt || null,
+          })
         }
         if (sub === '/portrait' && req.method === 'POST') {
           const body = await readBody(req, 4 * 1024 * 1024)
@@ -994,11 +1114,25 @@ export function apply(ctx, rawConfig) {
             return json(res, 400, { ok: false, error: '只接受 data:image/(png|jpeg|webp);base64,' })
           }
           const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
-          const bytes = Math.floor((b64.length * 3) / 4)
+          if (b64.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) {
+            return json(res, 400, { ok: false, error: '立绘 base64 数据无效' })
+          }
+          const asked = /^data:image\/(png|jpeg|webp);/i.exec(dataUrl)[1].toLowerCase()
+          let buf
+          try { buf = Buffer.from(b64, 'base64') } catch { return json(res, 400, { ok: false, error: '立绘 base64 数据无效' }) }
+          const isPng = buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+          const isJpg = buf.length >= 12 && buf[0] === 0xff && buf[1] === 0xd8
+          const isWebp = buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP'
+          if ((asked === 'png' && !isPng) || (asked === 'jpeg' && !isJpg) || (asked === 'webp' && !isWebp)) {
+            return json(res, 400, { ok: false, error: '立绘内容与声明的图片格式不一致' })
+          }
+          const size = imageSizeFromBuffer(buf)
+          if (!(size.width > 0 && size.height > 0)) return json(res, 400, { ok: false, error: '立绘不是可解析的 PNG/JPEG/WebP 图片' })
+          const bytes = buf.length
           if (bytes > 2 * 1024 * 1024) return json(res, 400, { ok: false, error: '立绘不能超过 2MB' })
           const saved = await writePortrait(dataUrl, paths)
-          appendLog({ kind: 'portrait', detail: { bytes } }, paths).catch(() => {})
-          return json(res, 200, { ok: true, portrait: saved })
+          appendLog({ kind: 'portrait', detail: { bytes, width: saved.width, height: saved.height } }, paths).catch(() => {})
+          return json(res, 200, { ok: true, ...(saved || {}) })
         }
         if (sub === '/portrait' && req.method === 'DELETE') {
           await removePortrait(paths)
@@ -1007,8 +1141,15 @@ export function apply(ctx, rawConfig) {
         // ── 潮汐（D1/D2）───────────────────────────────────────────────────
         if (sub === '/physio' && req.method === 'GET') {
           if (!safeSessionId(sessionId)) return json(res, 400, { ok: false, error: 'bad sessionId' })
-          const st = await readStateOrNew(sessionId, paths)
-          const affect = ensureAffectV2(st.affect, Date.now())
+          const now = Date.now()
+          const raw = await readStateOrNew(sessionId, paths)
+          const st = advanceTideState(raw, now)
+          // 面板每 6 秒轮询；距上次落盘 ≥60 秒才写回，避免高频写盘但保证衰减/自动调节真实生效。
+          if (now - (Number(raw.physio?.at) || 0) >= 60000) {
+            await writeState(sessionId, st, paths)
+            rememberState(sessionId, st)
+          }
+          const affect = ensureAffectV2(st.affect, now)
           return json(res, 200, {
             ok: true,
             physio: st.physio,
@@ -1027,14 +1168,14 @@ export function apply(ctx, rawConfig) {
             behavior: outbound(affect, st.physio),
             influences: influences(affect, st.physio),
             tideLine: formatTideLine(st.physio, affect, 240),
-            desire: desireOf(st, Date.now()),
+            desire: desireOf(st, now),
             thinkingPreview: st.thinking?.lastPreview || '',
             turn: st.lastTurn || null,
             hormoneMeta: { label: HORMONE_LABEL, halfLifeMin: HORMONE_HALF_LIFE_MIN },
             customHormones: normalizePhysioConfig(cfg.physio).customHormones,
           })
         }
-        // 自定义激素（AI 草稿校验后保存生效 → 写进 physiology.json，注入渲染与事件权重）
+        // 自定义激素（草稿校验后写入 physiology.json，参与注入渲染与事件权重；旧 AI 草稿流程已移除）
         if (sub === '/physio/hormones' && req.method === 'GET') {
           return json(res, 200, { ok: true, customHormones: normalizePhysioConfig(cfg.physio).customHormones })
         }
@@ -1044,13 +1185,17 @@ export function apply(ctx, rawConfig) {
           if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return json(res, 400, { ok: false, error: 'bad request' })
           const { draft, errors } = validateHormoneDraft(raw)
           if (errors.length) return json(res, 400, { ok: false, error: errors.join('；'), errors })
-          const cur = normalizePhysioConfig(cfg.physio).customHormones
-          const nextList = [...cur.filter((x) => x.id !== draft.id), draft]
-          if (nextList.length > 12) return json(res, 400, { ok: false, error: '自定义激素最多 12 个' })
-          const next = normalizeConfig({ ...cfg, physio: { ...cfg.physio, customHormones: nextList } })
-          await persistConfig(next)
-          composed.clear()
-          const saved = normalizePhysioConfig(cfg.physio).customHormones
+          const saved = await withLock('config', async () => {
+            const cur = normalizePhysioConfig(cfg.physio).customHormones
+            const nextList = [...cur.filter((x) => x.id !== draft.id), draft]
+            if (nextList.length > 12) return { error: '自定义激素最多 12 个' }
+            const next = normalizeConfig({ ...cfg, physio: { ...cfg.physio, customHormones: nextList } })
+            await persistConfig(next)
+            composed.clear()
+            return normalizePhysioConfig(cfg.physio).customHormones
+          })
+          if (saved && !Array.isArray(saved) && saved.error) return json(res, 400, { ok: false, error: saved.error })
+          if (!saved.some((x) => x.id === draft.id)) return json(res, 400, { ok: false, error: '自定义激素未通过归一化校验' })
           appendLog({ kind: 'physio-hormone-save', detail: { id: draft.id, count: saved.length } }, paths).catch(() => {})
           return json(res, 200, { ok: true, customHormones: saved })
         }
@@ -1058,21 +1203,33 @@ export function apply(ctx, rawConfig) {
           const body = await readBody(req)
           const id = typeof body?.id === 'string' ? body.id : (url.searchParams.get('id') || '')
           if (!id) return json(res, 400, { ok: false, error: '缺少 id' })
-          const cur = normalizePhysioConfig(cfg.physio).customHormones
-          const nextList = cur.filter((x) => x.id !== id)
-          const next = normalizeConfig({ ...cfg, physio: { ...cfg.physio, customHormones: nextList } })
-          await persistConfig(next)
-          composed.clear()
+          const saved = await withLock('config', async () => {
+            const cur = normalizePhysioConfig(cfg.physio).customHormones
+            const nextList = cur.filter((x) => x.id !== id)
+            const next = normalizeConfig({ ...cfg, physio: { ...cfg.physio, customHormones: nextList } })
+            await persistConfig(next)
+            composed.clear()
+            return normalizePhysioConfig(cfg.physio).customHormones
+          })
           appendLog({ kind: 'physio-hormone-delete', detail: { id } }, paths).catch(() => {})
-          return json(res, 200, { ok: true, customHormones: normalizePhysioConfig(cfg.physio).customHormones })
+          return json(res, 200, { ok: true, customHormones: saved })
         }
         // POST /api/living/physio/cycle { lastStart?, length?, period? } → 改周期配置（全局）
         if (sub === '/physio/cycle' && req.method === 'POST') {
           const body = await readBody(req)
           if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { ok: false, error: 'bad request' })
-          const cur = cfg.physio?.cycle || {}
-          const nextCycle = { ...cur }
-          if (typeof body.lastStart === 'string' && body.lastStart.trim()) nextCycle.lastStart = body.lastStart.trim()
+          const curCycle = normalizeCycle(cfg.physio?.cycle)
+          const nextCycle = { ...curCycle }
+          if (body.lastStart !== undefined && body.lastStart !== null) {
+            if (typeof body.lastStart !== 'string') return json(res, 400, { ok: false, error: '上次开始日需为 YYYY-MM-DD 日期' })
+            const trimmedDate = body.lastStart.trim()
+            if (!trimmedDate) nextCycle.lastStart = ''
+            else {
+              const valid = normalizeCycle({ ...nextCycle, lastStart: trimmedDate }).lastStart
+              if (!valid) return json(res, 400, { ok: false, error: '上次开始日需为有效的 YYYY-MM-DD 日期' })
+              nextCycle.lastStart = valid
+            }
+          }
           const len = body.lengthDays ?? body.length
           const per = body.periodDays ?? body.period
           if (len !== undefined && Number.isFinite(Number(len))) nextCycle.lengthDays = Number(len)
@@ -1082,29 +1239,41 @@ export function apply(ctx, rawConfig) {
           if (body.painSensitivity !== undefined && Number.isFinite(Number(body.painSensitivity))) nextCycle.painSensitivity = Number(body.painSensitivity)
           if (body.pmsSensitivity !== undefined && Number.isFinite(Number(body.pmsSensitivity))) nextCycle.pmsSensitivity = Number(body.pmsSensitivity)
           if (typeof body.flow === 'string' && ['light', 'medium', 'heavy'].includes(body.flow)) nextCycle.flow = body.flow
-          const next = normalizeConfig({ ...cfg, physio: { ...cfg.physio, cycle: nextCycle } })
-          await persistConfig(next)
-          composed.clear()
-          if (safeSessionId(body.sessionId)) {
-            const st = await readStateOrNew(body.sessionId, paths)
-            const fresh = createPhysio(Date.now(), cfg.physio)
-            st.physio = { ...st.physio, at: Date.now(), cycle: fresh.cycle, hormones: { ...st.physio.hormones, estradiol: fresh.hormones.estradiol, progesterone: fresh.hormones.progesterone, lh: fresh.hormones.lh, testosterone: fresh.hormones.testosterone, prostaglandin: fresh.hormones.prostaglandin } }
-            await writeState(body.sessionId, st, paths)
-          }
-          return json(res, 200, { ok: true, cycle: cfg.physio.cycle })
+          const savedCycle = await withLock('config', async () => {
+            const next = normalizeConfig({ ...cfg, physio: { ...cfg.physio, cycle: nextCycle } })
+            await persistConfig(next)
+            composed.clear()
+            if (safeSessionId(body.sessionId)) {
+              const st = await readStateOrNew(body.sessionId, paths)
+              const fresh = createPhysio(Date.now(), next.physio)
+              st.physio = { ...st.physio, at: Date.now(), cycle: fresh.cycle, hormones: { ...st.physio.hormones, estradiol: fresh.hormones.estradiol, progesterone: fresh.hormones.progesterone, lh: fresh.hormones.lh, testosterone: fresh.hormones.testosterone, prostaglandin: fresh.hormones.prostaglandin } }
+              await writeState(body.sessionId, st, paths)
+            }
+            return cfg.physio.cycle
+          })
+          return json(res, 200, { ok: true, cycle: savedCycle })
         }
         // POST /api/living/physio/event { sessionId, type, intensity } → 手动记一次事件
         if (sub === '/physio/event' && req.method === 'POST') {
           const body = await readBody(req)
-          if (!body || !safeSessionId(body.sessionId) || typeof body.type !== 'string') return json(res, 400, { ok: false, error: 'bad request' })
+          if (!body || !safeSessionId(body.sessionId) || typeof body.type !== 'string' || !body.type.trim()) return json(res, 400, { ok: false, error: 'bad request' })
+          let intensity = 2
+          if (body.intensity !== undefined) {
+            if (typeof body.intensity !== 'number' || !Number.isFinite(body.intensity) || body.intensity < 1 || body.intensity > 5) {
+              return json(res, 400, { ok: false, error: 'intensity 需为 1–5 的数字' })
+            }
+            intensity = body.intensity
+          }
           const n = Date.now()
-          const st = await readStateOrNew(body.sessionId, paths)
-          const evt = { type: body.type, intensity: Math.max(1, Math.min(5, Number(body.intensity) || 2)), matched: [] }
+          const raw = await readStateOrNew(body.sessionId, paths)
+          const st = advanceTideState(raw, n)
+          const evt = { type: body.type, intensity, matched: [] }
           st.affect = ensureAffectV2(st.affect, n)
           const before = (st.affect.events || []).slice()
           st.affect = applyAffectEvent(st.affect, evt, n)
           st.physio = applyEventToPhysio(st.physio, evt.type, evt.intensity, n, { events: before, customHormones: normalizePhysioConfig(cfg.physio).customHormones })
           const saved = await writeState(body.sessionId, st, paths)
+          rememberState(body.sessionId, saved)
           return json(res, 200, { ok: true, event: evt, episode: saved.affect.episode })
         }
         // ── 记忆（D4）──────────────────────────────────────────────────────
@@ -1138,6 +1307,8 @@ export function apply(ctx, rawConfig) {
         }
         // POST /api/living/memory/import-prime → 一次性导入 prime-memory 的 JSONL（只读源目录）
         if (sub === '/memory/import-prime' && req.method === 'POST') {
+          const body = await readBody(req)
+          const reqSid = safeSessionId(body?.sessionId) ? body.sessionId : (safeSessionId(sessionId) ? sessionId : '')
           const dshHome = process.env.DSH_HOME && process.env.DSH_HOME.trim() ? process.env.DSH_HOME.trim() : path.join(os.homedir(), '.dsh')
           const dir = path.join(dshHome, 'memory', 'records')
           let files = []
@@ -1146,59 +1317,73 @@ export function apply(ctx, rawConfig) {
           let imported = 0
           let skipped = 0
           const perFile = []
-          let work = recall.normalizeMemory((await readWorkMemory(paths)) || recall.createWorkMemory())
-          for (const name of files) {
-            try {
-              const text = await fsp.readFile(path.join(dir, name), 'utf8')
-              const recs = recall.parsePrimeRecords(text, { sourcePath: name })
-              const r = recall.importPrimeIntoMemory(work, recs, Date.now())
-              work = r.mem
-              records += recs.length
-              imported += r.added
-              skipped += r.skipped
-              perFile.push({ file: name, records: recs.length, imported: r.added, merged: r.merged, skipped: r.skipped })
-            } catch (err) {
-              perFile.push({ file: name, error: String(err?.message || err) })
+          const work = await withLock('work-memory', async () => {
+            let cur = recall.normalizeMemory((await readWorkMemory(paths)) || recall.createWorkMemory())
+            for (const name of files) {
+              try {
+                const text = await fsp.readFile(path.join(dir, name), 'utf8')
+                const recs = recall.parsePrimeRecords(text, { sourcePath: name })
+                const r = recall.importPrimeIntoMemory(cur, recs, Date.now())
+                cur = r.mem
+                records += recs.length
+                imported += r.added
+                skipped += r.skipped
+                perFile.push({ file: name, records: recs.length, imported: r.added, merged: r.merged, skipped: r.skipped })
+              } catch (err) {
+                perFile.push({ file: name, error: String(err?.message || err) })
+              }
             }
-          }
-          work.updatedAt = new Date().toISOString()
-          await writeWorkMemory(work, paths)
+            cur.updatedAt = new Date().toISOString()
+            await writeWorkMemory(cur, paths)
+            return cur
+          })
           composed.clear()
           appendLog({ kind: 'memory-import-prime', detail: { dir, files: files.length, records, imported, skipped } }, paths).catch(() => {})
-          if (!safeSessionId(sessionId)) return json(res, 200, { ok: true, dir, files: files.length, records, imported, skipped, perFile, work: { summary: recall.workSummary(work), stats: work.stats } })
-          const mem = recall.normalizeMemory(await readMemory(sessionId, paths))
+          if (!safeSessionId(reqSid)) return json(res, 200, { ok: true, dir, files: files.length, records, imported, skipped, perFile, work: { summary: recall.workSummary(work), stats: work.stats } })
+          const mem = recall.normalizeMemory(await readMemory(reqSid, paths))
           return json(res, 200, { ok: true, dir, files: files.length, records, imported, skipped, perFile, work: { summary: recall.workSummary(work), stats: work.stats }, profile: recall.memoryProfile(mem, work) })
         }
-        // POST /api/living/memory/correct { sessionId, id, text, predicate?, object? } → 纠正一条记忆（旧条写 validTo/supersededBy，新条 user_said 0.9）
+        // POST /api/living/memory/correct { sessionId, id, text, predicate?, object?, scope? } → 纠正一条记忆（旧条写 validTo/supersededBy，新条 user_said 0.9）
         if (sub === '/memory/correct' && req.method === 'POST') {
           const body = await readBody(req)
           if (!body || !safeSessionId(body.sessionId) || typeof body.id !== 'string' || typeof body.text !== 'string' || !body.text.trim()) return json(res, 400, { ok: false, error: 'bad request' })
           const now = Date.now()
-          let mem = recall.normalizeMemory(await readMemory(body.sessionId, paths))
+          const scope = body.scope === 'work' ? 'work' : 'character'
+          let mem = recall.normalizeMemory(scope === 'work' ? ((await readWorkMemory(paths)) || recall.createWorkMemory()) : await readMemory(body.sessionId, paths))
           const oldClaim = mem.claims.find((c) => c.id === body.id)
           const oldEp = mem.episodes.find((e) => e.id === body.id)
           if (!oldClaim && !oldEp) return json(res, 404, { ok: false, error: 'unknown memory id' })
+          let corrected = null
+          let correctedEpisode = null
           if (oldClaim) {
             const r = recall.addClaim(mem, {
               text: body.text.trim(),
               predicate: typeof body.predicate === 'string' && body.predicate ? body.predicate : oldClaim.predicate,
               object: typeof body.object === 'string' ? body.object : oldClaim.object,
+              category: oldClaim.category || '',
+              scope,
               importance: Math.max(0.8, oldClaim.importance),
               important: oldClaim.important,
               source: 'user_said',
               now,
+              forceNew: true,
             })
             mem = r.mem
+            corrected = r.claim
             const prev = mem.claims.find((c) => c.id === oldClaim.id)
             if (prev && prev.id !== r.claim?.id) { prev.validTo = new Date(now).toISOString(); prev.supersededBy = r.claim?.id || null }
           } else {
-            mem = recall.forget(mem, oldEp.id).mem
-            mem = recall.addEpisode(mem, { text: body.text.trim(), importance: Math.max(0.7, oldEp.importance), now }).mem
+            // episode 直接替换文本，保留 id / hits / at，避免重复条目与统计重置
+            const nextText = [...body.text.trim()].slice(0, 140).join('')
+            oldEp.text = nextText
+            oldEp.importance = Math.max(0.7, Number(oldEp.importance) || 0)
+            mem.updatedAt = new Date(now).toISOString()
+            correctedEpisode = oldEp
           }
-          mem.updatedAt = new Date(now).toISOString()
-          await writeMemory(body.sessionId, mem, paths)
+          if (scope === 'work') await writeWorkMemory(mem, paths)
+          else await writeMemory(body.sessionId, mem, paths)
           composed.delete(body.sessionId)
-          return json(res, 200, { ok: true, memory: recall.memorySummary(mem) })
+          return json(res, 200, { ok: true, scope, memory: scope === 'work' ? recall.workSummary(mem) : recall.memorySummary(mem), summary: scope === 'work' ? recall.workSummary(mem) : recall.memorySummary(mem), claim: corrected, episode: correctedEpisode })
         }
         // ── 性格证据（traits）/ 约定（promises）/ 出生（living_birth）──────────
         if (sub === '/traits' && req.method === 'GET') {
@@ -1294,7 +1479,7 @@ export function apply(ctx, rawConfig) {
             composed.delete(body.sessionId)
             return json(res, 200, { ok: true, scope, summary: recall.workSummary(work) })
           }
-          const mem = recall.addClaim(recall.normalizeMemory(await readMemory(body.sessionId, paths)), { text: body.text.trim(), important: body.important === true }).mem
+          const mem = recall.addClaim(recall.normalizeMemory(await readMemory(body.sessionId, paths)), { text: body.text.trim(), important: body.important === true, importance: body.important === true ? 0.8 : 0.5 }).mem
           await writeMemory(body.sessionId, mem, paths)
           composed.delete(body.sessionId)
           return json(res, 200, { ok: true, scope, memory: recall.memorySummary(mem), summary: recall.memorySummary(mem) })
@@ -1338,7 +1523,8 @@ export function apply(ctx, rawConfig) {
             }
           }
           appendLog({ kind: 'proactive-manual-send', sessionId: body.sessionId, detail: { channel: r.channel || '', delivered: r.delivered === true, queued: r.queued === true } }, paths).catch(() => {})
-          return json(res, 200, { ok: r.ok !== false, result: r, outbox: await readSessionOutbox(body.sessionId) })
+          if (r.ok === false) return json(res, 400, { ok: false, error: r.error || '发送失败', result: r, outbox: await readSessionOutbox(body.sessionId) })
+          return json(res, 200, { ok: true, result: r, outbox: await readSessionOutbox(body.sessionId) })
         }
         // POST /api/living/proactive/retry { sessionId, clear? } → 把 outbox 中待送达消息再走一次外部钩子；clear=true 直接清空
         if (sub === '/proactive/retry' && req.method === 'POST') {
@@ -1348,19 +1534,34 @@ export function apply(ctx, rawConfig) {
             await dropOutbox(body.sessionId)
             return json(res, 200, { ok: true, cleared: true, outbox: [] })
           }
-          const list = await readSessionOutbox(body.sessionId)
           const hook = externalProactiveHook()
           let delivered = 0
-          for (const e of list) {
-            if (typeof hook !== 'function') break
-            try { if (await hook(body.sessionId, e.message, e.why)) { await dropOutbox(body.sessionId, e.id); delivered += 1 } } catch { break }
-          }
-          return json(res, 200, { ok: true, delivered, remaining: (await readSessionOutbox(body.sessionId)).length, outbox: await readSessionOutbox(body.sessionId) })
+          let remainingList = []
+          await withOutbox(async (outbox) => {
+            const list = Array.isArray(outbox[body.sessionId]) ? [...outbox[body.sessionId]] : []
+            if (typeof hook !== 'function') { remainingList = list; return }
+            const keep = []
+            for (let i = 0; i < list.length; i++) {
+              const e = list[i]
+              try {
+                if (await hook(body.sessionId, e.message, e.why)) { delivered += 1; continue }
+              } catch { /* 钩子异常：保留该条及后续条目 */ }
+              keep.push(...list.slice(i))
+              break
+            }
+            if (!keep.length) delete outbox[body.sessionId]
+            else outbox[body.sessionId] = keep
+            await writeOutbox(outbox, paths)
+            remainingList = keep
+          })
+          return json(res, 200, { ok: true, delivered, remaining: remainingList.length, outbox: remainingList })
         }
         if (sub === '/proactive/outbox' && req.method === 'DELETE') {
           const body = await readBody(req)
           if (!body || !safeSessionId(body.sessionId)) return json(res, 400, { ok: false, error: 'bad request' })
-          await dropOutbox(body.sessionId, typeof body.id === 'string' ? body.id : '')
+          const id = typeof body.id === 'string' ? body.id.trim() : ''
+          if (!id && body.clear !== true) return json(res, 400, { ok: false, error: '缺少要移除的消息 id；清空整队列请显式传 clear:true' })
+          await dropOutbox(body.sessionId, body.clear === true ? '' : id)
           return json(res, 200, { ok: true, outbox: await readSessionOutbox(body.sessionId) })
         }
         // ── 通道（v0.4）：列出可注册通道 + 通过指定通道发送 ────────────────────────
@@ -1372,7 +1573,7 @@ export function apply(ctx, rawConfig) {
           if (!body || !safeSessionId(body.sessionId) || typeof body.message !== 'string' || !body.message.trim()) return json(res, 400, { ok: false, error: 'bad request' })
           try {
             const r = await sendViaChannel(typeof body.channel === 'string' ? body.channel : '', body.sessionId, body.message.trim(), typeof body.why === 'string' ? body.why : '')
-            return json(res, 200, { ok: true, ...r })
+            return json(res, r.ok === false ? 502 : 200, { ...r })
           } catch (err) {
             return json(res, 400, { ok: false, error: String(err?.message || err) })
           }
@@ -1388,18 +1589,38 @@ export function apply(ctx, rawConfig) {
           if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { ok: false, error: 'bad request' })
           const now = Date.now()
           const cur = normalizeWorld(await readWorld(paths), now)
-          const next = setWorldview(cur, body.worldview && typeof body.worldview === 'object' ? body.worldview : body, now)
+          const wvIn = body.worldview && typeof body.worldview === 'object' ? body.worldview : body
+          const next = setWorldview(cur, wvIn, now)
+          // 保存报告：前端据此提示被丢弃（缺 name/title）、超上限截断与字段超长截断的条目。
+          const auditList = (raw, limit, labelKey, maxLen) => {
+            const arr = Array.isArray(raw) ? raw : []
+            const labelOf = (x) => (typeof x === 'string' ? x : String(x?.[labelKey] || (labelKey === 'title' ? x?.name : '') || ''))
+            const valid = arr.filter((x) => {
+              if (typeof x === 'string') return Boolean(x.trim())
+              return x && typeof x === 'object' && Boolean(labelOf(x).trim())
+            })
+            const kept = valid.slice(0, limit)
+            const clipped = kept.filter((x) => [...labelOf(x).trim()].length > maxLen).length
+            return { dropped: arr.length - valid.length, truncated: Math.max(0, valid.length - limit), clipped }
+          }
+          const report = {
+            places: auditList(wvIn.places, 16, 'name', 24),
+            people: auditList(wvIn.people, 16, 'name', 24),
+            arcs: auditList(wvIn.arcs, 12, 'title', 40),
+          }
           await writeWorld(next, paths)
           composed.clear()
           // 世界观变了：若会话给了 sessionId，清一次注入缓存让下一轮重新渲染
           if (safeSessionId(sessionId)) composed.delete(sessionId)
           appendLog({ kind: 'world-set', detail: { places: next.worldview.places.length, people: next.worldview.people.length, arcs: next.worldview.arcs.length } }, paths).catch(() => {})
-          return json(res, 200, { ok: true, world: next, today: todayEvents(next, now), recent: recentDays(next, now, 3) })
+          return json(res, 200, { ok: true, world: next, report, today: todayEvents(next, now), recent: recentDays(next, now, 3) })
         }
         if (sub === '/world/tick' && req.method === 'POST') {
           const body = await readBody(req)
+          const rawSid = body?.sessionId !== undefined ? body.sessionId : (url.searchParams.get('sessionId') ?? '')
+          if (rawSid !== '' && rawSid !== null && !safeSessionId(rawSid)) return json(res, 400, { ok: false, error: 'bad sessionId' })
           const now = Date.now()
-          const sid = safeSessionId(body?.sessionId || sessionId) ? (body?.sessionId || sessionId) : ''
+          const sid = safeSessionId(rawSid) ? rawSid : ''
           const r = await worldTick(sid, now)
           composed.clear()
           return json(res, 200, { ok: true, world: r.world, added: r.added, today: todayEvents(r.world, now), recent: recentDays(r.world, now, 3) })
@@ -1409,12 +1630,14 @@ export function apply(ctx, rawConfig) {
           if (!safeSessionId(sessionId)) return json(res, 400, { ok: false, error: 'bad sessionId' })
           const st = await readStateOrNew(sessionId, paths)
           const mode = st.mode ?? cfg.defaultMode
+          const sharedContinuity = await readContinuity(paths)
+          const continuity = sharedContinuity && typeof sharedContinuity === 'object' ? sharedContinuity : (st.continuity || {})
           return json(res, 200, {
             ok: true, mode, selfMode: selfModeFor(mode),
             self: ensureSelf(st.self), snapshot: selfSnapshot(st),
             virtue: ensureVirtue(st.virtue), virtueLabels: VIRTUE_LABEL, virtueAxes: VIRTUE_AXES,
-            growth: ensureGrowth(st.growth), continuity: st.continuity || {},
-            continuityLine: formatContinuityLine(st.continuity, Date.now()),
+            growth: ensureGrowth(st.growth), continuity,
+            continuityLine: formatContinuityLine(continuity, Date.now()),
             invariants: INVARIANTS, thinking: st.thinking || {}, imagination: fadeImagination(st.imagination, Date.now()),
           })
         }
@@ -1444,8 +1667,7 @@ export function apply(ctx, rawConfig) {
           const th = st.thinking && typeof st.thinking === 'object' ? { ...st.thinking } : {}
           th.calls = [...(Array.isArray(th.calls) ? th.calls : []).slice(-19), { kind: 'learn', at: now, skipped: th.skipped === true, count: Array.isArray(th.draftFinal) ? th.draftFinal.length : 0, chars: String(body.draft || '').length + String(body.final || '').length }]
           st.thinking = th
-          if (!th.skipped) await writeState(body.sessionId, st, paths)
-          else await writeState(body.sessionId, st, paths)
+          await writeState(body.sessionId, st, paths)
           return json(res, 200, { ok: true, skipped: th.skipped === true, reason: th.reason || '', principles: th.principles, count: Array.isArray(th.draftFinal) ? th.draftFinal.length : 0, calls: th.calls.slice(-5) })
         }
         // POST /api/living/thinking/analyze { sessionId, sample? } → 显式调用宿主 LLM 做表达复盘（默认不自动跑；只产 1 条原则，记日志）
@@ -1464,57 +1686,74 @@ export function apply(ctx, rawConfig) {
           try {
             const raw = await callLLM(ctx, { system: THINKING_ANALYZER_SYSTEM, userText: sample, maxTokens: 400, temperature: 0.2 })
             let parsed = {}
-            try { parsed = parseDraftJSON(raw) } catch { parsed = {} }
-            const principle = typeof parsed.principle === 'string' ? parsed.principle : ''
+            try { parsed = parseModelJSON(raw) } catch { parsed = {} }
+            const principle = typeof parsed.principle === 'string' ? parsed.principle.trim() : ''
             const note = typeof parsed.note === 'string' ? parsed.note : ''
-            let th = th0
+            // callLLM 等待期间可能有写入（自传、想象、状态推进），重新读盘后只合并 thinking，避免旧快照覆盖。
+            const fresh = await readStateOrNew(body.sessionId, paths)
+            const baseThinking = fresh.thinking && typeof fresh.thinking === 'object' ? fresh.thinking : {}
+            let th = baseThinking
             let added = false
-            if (principle) { const r = addAnalyzerPrinciple(th0, principle, note, now); th = r.thinking; added = r.added }
+            if (principle) { const r = addAnalyzerPrinciple(baseThinking, principle, note, now); th = r.thinking; added = r.added }
             th.calls = [...(Array.isArray(th.calls) ? th.calls : []).slice(-19), { kind: 'analyze', at: now, ok: Boolean(principle), principle: principle.slice(0, 40), chars: raw.length }]
-            st.thinking = th
-            await writeState(body.sessionId, st, paths)
+            fresh.thinking = th
+            await writeState(body.sessionId, fresh, paths)
             composed.delete(body.sessionId)
             await appendLog({ kind: 'thinking-analyze', sessionId: body.sessionId, detail: { ok: Boolean(principle), principle: principle.slice(0, 40), chars: raw.length } }, paths).catch(() => {})
-            return json(res, 200, { ok: Boolean(principle), principle, note, added, principles: th.principles || [], calls: th.calls.slice(-5) })
+            if (!principle) {
+              return json(res, 422, { ok: false, error: '模型没有提炼出可用的原则，请稍后重试', principle: '', note, added: false, principles: th.principles || [], calls: th.calls.slice(-5) })
+            }
+            return json(res, 200, { ok: true, principle, note, added, principles: th.principles || [], calls: th.calls.slice(-5) })
           } catch (err) {
-            const th = { ...th0, calls: [...(Array.isArray(th0.calls) ? th0.calls : []).slice(-19), { kind: 'analyze', at: now, ok: false, error: String(err?.message || err).slice(0, 120) }] }
-            st.thinking = th
-            await writeState(body.sessionId, st, paths)
-            await appendLog({ kind: 'thinking-analyze', sessionId: body.sessionId, detail: { ok: false, error: String(err?.message || err) } }, paths).catch(() => {})
-            return json(res, 503, { ok: false, error: String(err?.message || err) })
+            const errMsg = String(err?.message || err)
+            try {
+              const fresh = await readStateOrNew(body.sessionId, paths)
+              const baseThinking = fresh.thinking && typeof fresh.thinking === 'object' ? fresh.thinking : {}
+              const th = { ...baseThinking, calls: [...(Array.isArray(baseThinking.calls) ? baseThinking.calls : []).slice(-19), { kind: 'analyze', at: now, ok: false, error: errMsg.slice(0, 120) }] }
+              fresh.thinking = th
+              await writeState(body.sessionId, fresh, paths)
+            } catch { /* 失败记录尽力而为，不覆盖原始错误 */ }
+            await appendLog({ kind: 'thinking-analyze', sessionId: body.sessionId, detail: { ok: false, error: errMsg } }, paths).catch(() => {})
+            return json(res, 503, { ok: false, error: errMsg })
           }
         }
-        // POST /api/living/plugins/toggle { id, mode?, enabled?, installed? } → 快捷启停（等价于 /plugins/config 的薄封装）
+        // POST /api/living/plugins/toggle { id, mode?, enabled?, installed? } → 快捷启停（与 /plugins/config 共用持久化逻辑）
         if (sub === '/plugins/toggle' && req.method === 'POST') {
           const body = await readBody(req)
+          if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { ok: false, error: 'bad request' })
           const id = body && typeof body.id === 'string' ? body.id : ''
           if (!id || !pluginRegistry.get(id)) return json(res, 404, { ok: false, error: 'unknown plugin' })
-          const cur = JSON.parse(JSON.stringify(cfg.plugins?.[id] || {}))
-          if (body.mode && MODES.includes(body.mode)) {
-            cur.modes = cur.modes || {}
-            cur.modes[body.mode] = { ...(cur.modes[body.mode] || {}), enabled: body.enabled === undefined ? !(pluginModeState(id, body.mode).enabled) : body.enabled === true }
-          } else if (typeof body.installed === 'boolean') {
-            cur.installed = body.installed
-          } else if (typeof body.enabled === 'boolean') {
-            cur.installed = body.enabled
-          } else {
-            cur.installed = cfg.plugins?.[id]?.installed === false
-          }
-          cfg.plugins = { ...(cfg.plugins || {}), [id]: cur }
-          const next = normalizeConfig(cfg)
-          await persistConfig(next)
-          composed.clear()
-          lastInjection.clear()
-          emit({ kind: 'plugins' })
-          return json(res, 200, { ok: true, plugins: listPlugins() })
+          if (body.mode !== undefined && !MODES.includes(body.mode)) return json(res, 400, { ok: false, error: 'bad mode' })
+          if (body.enabled !== undefined && typeof body.enabled !== 'boolean') return json(res, 400, { ok: false, error: 'enabled 需为布尔值' })
+          if (body.installed !== undefined && typeof body.installed !== 'boolean') return json(res, 400, { ok: false, error: 'installed 需为布尔值' })
+          const plugins = await updatePluginConfig(id, (draft) => {
+            const cur = draft[id] ? JSON.parse(JSON.stringify(draft[id])) : {}
+            if (body.mode !== undefined) {
+              cur.modes = cur.modes || {}
+              cur.modes[body.mode] = { ...(cur.modes[body.mode] || {}), enabled: body.enabled === undefined ? !(pluginModeState(id, body.mode).enabled) : body.enabled }
+            } else if (typeof body.installed === 'boolean') {
+              cur.installed = body.installed
+            } else if (typeof body.enabled === 'boolean') {
+              cur.installed = body.enabled
+            } else {
+              cur.installed = cfg.plugins?.[id]?.installed === false
+            }
+            draft[id] = cur
+          })
+          return json(res, 200, { ok: true, plugins })
         }
         if (sub === '/imagine' && req.method === 'POST') {
           const body = await readBody(req)
           if (!body || !safeSessionId(body.sessionId) || typeof body.text !== 'string') return json(res, 400, { ok: false, error: 'bad request' })
           const st = await readStateOrNew(body.sessionId, paths)
           const r = addImagination(st.imagination, body.text, Date.now())
-          if (r.ok) { st.imagination = r.imagination; await writeState(body.sessionId, st, paths) }
-          return json(res, 200, { ok: true, added: r.ok, reason: r.reason, imagination: r.imagination })
+          if (!r.ok) {
+            const error = r.reason === 'empty' ? '先写一句想象，再记下来' : '刚记过一条想象，冷却后再来（2 小时内只能记一条）'
+            return json(res, r.reason === 'empty' ? 400 : 409, { ok: false, added: false, reason: r.reason, error, imagination: r.imagination })
+          }
+          st.imagination = r.imagination
+          await writeState(body.sessionId, st, paths)
+          return json(res, 200, { ok: true, added: true, reason: r.reason, imagination: r.imagination })
         }
         // ── v0.3 插件 / 槽位 / 面板 ────────────────────────────────────────
         if (sub === '/plugins' && req.method === 'GET') {
@@ -1525,11 +1764,32 @@ export function apply(ctx, rawConfig) {
           if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { ok: false, error: 'bad request' })
           const id = String(body.id || '')
           if (!pluginRegistry.get(id)) return json(res, 404, { ok: false, error: 'unknown plugin' })
-          if (body.reset === true) {
-            const { [id]: _drop, ...rest } = cfg.plugins || {}
-            cfg.plugins = rest
-          } else {
-            const cur = JSON.parse(JSON.stringify(cfg.plugins?.[id] || {}))
+          if (body.mode !== undefined && !MODES.includes(body.mode)) return json(res, 400, { ok: false, error: 'bad mode' })
+          if (body.installed !== undefined && typeof body.installed !== 'boolean') return json(res, 400, { ok: false, error: 'installed 需为布尔值' })
+          if (body.enabled !== undefined && typeof body.enabled !== 'boolean') return json(res, 400, { ok: false, error: 'enabled 需为布尔值' })
+          const badModePatch = (src) => {
+            if (!src || typeof src !== 'object' || Array.isArray(src)) return '模式覆盖需为对象'
+            if (src.enabled !== undefined && typeof src.enabled !== 'boolean') return 'enabled 需为布尔值'
+            if (src.intensity !== undefined && (typeof src.intensity !== 'number' || !Number.isFinite(src.intensity) || src.intensity < 0 || src.intensity > 1)) return 'intensity 需在 0–1 之间'
+            if (src.injectCap !== undefined && (typeof src.injectCap !== 'number' || !Number.isFinite(src.injectCap) || src.injectCap < 0 || src.injectCap > 4000)) return 'injectCap 需在 0–4000 之间'
+            return ''
+          }
+          const topErr = badModePatch(body)
+          if (topErr) return json(res, 400, { ok: false, error: topErr })
+          if (body.modes !== undefined) {
+            if (!body.modes || typeof body.modes !== 'object' || Array.isArray(body.modes)) return json(res, 400, { ok: false, error: 'modes 需为对象' })
+            for (const [m, src] of Object.entries(body.modes)) {
+              if (!MODES.includes(m)) return json(res, 400, { ok: false, error: `bad mode: ${m}` })
+              const e = badModePatch(src)
+              if (e) return json(res, 400, { ok: false, error: e })
+            }
+          }
+          const plugins = await updatePluginConfig(id, (draft) => {
+            if (body.reset === true) {
+              delete draft[id]
+              return
+            }
+            const cur = draft[id] ? JSON.parse(JSON.stringify(draft[id])) : {}
             if (typeof body.installed === 'boolean') cur.installed = body.installed
             const mergeMode = (m, src) => {
               if (!src || typeof src !== 'object') return
@@ -1540,18 +1800,13 @@ export function apply(ctx, rawConfig) {
               if (src.injectCap !== undefined && Number.isFinite(Number(src.injectCap))) cm.injectCap = Math.round(Math.min(4000, Math.max(0, Number(src.injectCap))))
               cur.modes[m] = cm
             }
-            if (body.mode && MODES.includes(body.mode)) mergeMode(body.mode, body)
+            if (body.mode !== undefined) mergeMode(body.mode, body)
             if (body.modes && typeof body.modes === 'object') {
               for (const m of MODES) if (body.modes[m]) mergeMode(m, body.modes[m])
             }
-            cfg.plugins = { ...(cfg.plugins || {}), [id]: cur }
-          }
-          const next = normalizeConfig(cfg)
-          await persistConfig(next)
-          composed.clear()
-          lastInjection.clear()
-          emit({ kind: 'plugins' })
-          return json(res, 200, { ok: true, plugins: listPlugins() })
+            draft[id] = cur
+          })
+          return json(res, 200, { ok: true, plugins })
         }
         if (sub === '/plugins/reload' && req.method === 'POST') {
           return json(res, 200, { ok: true, plugins: await reloadPlugins() })
@@ -1562,10 +1817,15 @@ export function apply(ctx, rawConfig) {
           if (!src) return json(res, 400, { ok: false, error: '缺少 path（插件文件夹的本地路径）' })
           try {
             const r = await pluginRegistry.importFromDir(src)
-            cfg.plugins = { ...(cfg.plugins || {}), [r.id]: { ...(cfg.plugins?.[r.id] || {}), installed: false } }
-            const next = normalizeConfig(cfg)
-            await persistConfig(next)
-            const plugins = await reloadPlugins()
+            await updatePluginConfig(r.id, (draft) => {
+              // 首次导入默认停用、等用户启用；重复导入同一插件保留已有配置与启用状态
+              if (!draft[r.id]) draft[r.id] = { installed: false }
+            })
+            // importFromDir 已装载该插件（单次）；这里只重挂它的 provider，不再全目录重扫。
+            providePlugin(pluginRegistry.get(r.id))
+            composed.clear()
+            lastInjection.clear()
+            const plugins = listPlugins()
             return json(res, 200, { ok: true, id: r.id, plugins })
           } catch (err) {
             return json(res, 400, { ok: false, error: String(err?.message || err) })
@@ -1591,6 +1851,8 @@ export function apply(ctx, rawConfig) {
                 sessionId: safeSessionId(sessionId) ? sessionId : '',
                 pluginId: id,
                 host: pluginHost,
+                ctx,
+                living,
               })
               if (out && typeof out === 'object' && Number.isFinite(Number(out.status))) return json(res, Number(out.status), out.body ?? { ok: true })
               return json(res, 200, typeof out === 'string' ? { ok: true, text: out } : { ok: true, ...(out && typeof out === 'object' ? out : {}) })
@@ -1606,14 +1868,18 @@ export function apply(ctx, rawConfig) {
         if (sub === '/panels/layout' && req.method === 'POST') {
           const body = await readBody(req)
           if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { ok: false, error: 'bad request' })
-          const next = normalizeConfig({
-            ...cfg,
-            panels: {
-              order: Array.isArray(body.order) ? body.order : cfg.panels?.order || [],
-              hidden: Array.isArray(body.hidden) ? body.hidden : cfg.panels?.hidden || [],
-            },
+          const all = panelList()
+          const validIds = new Set(all.map((p) => p.id))
+          let rejected = ''
+          await withLock('config', async () => {
+            const order = (Array.isArray(body.order) ? body.order : cfg.panels?.order || []).filter((id) => validIds.has(id))
+            const hidden = (Array.isArray(body.hidden) ? body.hidden : cfg.panels?.hidden || []).filter((id) => validIds.has(id))
+            if (hidden.includes('settings')) { rejected = '设置页签不能隐藏'; return }
+            if (all.every((p) => hidden.includes(p.id))) { rejected = '至少保留一个可见页签'; return }
+            const next = normalizeConfig({ ...cfg, panels: { order, hidden } })
+            await persistConfig(next)
           })
-          await persistConfig(next)
+          if (rejected) return json(res, 400, { ok: false, error: rejected })
           return json(res, 200, { ok: true, panels: panelList() })
         }
         if (sub === '/panel' && req.method === 'GET') {
@@ -1623,7 +1889,7 @@ export function apply(ctx, rawConfig) {
           try {
             const render = typeof hit.page.render === 'function' ? hit.page.render : hit.record.impl.page
             if (typeof render !== 'function') return json(res, 200, { ok: true, text: '该插件未提供页面内容。' })
-            const out = await render({ pageId: hit.page.id, panelId: pid, sessionId })
+            const out = await render({ pageId: hit.page.id, panelId: pid, sessionId, pluginId: hit.record.id, ctx, host: pluginHost, living })
             return json(res, 200, typeof out === 'string' ? { ok: true, text: out } : { ok: true, ...out })
           } catch (err) {
             return json(res, 500, { ok: false, error: String(err?.message || err) })
@@ -1635,7 +1901,8 @@ export function apply(ctx, rawConfig) {
         }
         return json(res, 404, { ok: false, error: 'not found', sub })
       } catch (err) {
-        return json(res, 500, { ok: false, error: String(err?.message || err) })
+        const status = Number.isFinite(Number(err?.status)) && Number(err.status) >= 400 ? Number(err.status) : 500
+        return json(res, status, { ok: false, error: String(err?.message || err), ...(err?.code ? { code: err.code } : {}) })
       }
     })
     // 无 webServer 时也不崩：只是界面拉不到数据。
@@ -1701,12 +1968,12 @@ export function apply(ctx, rawConfig) {
         if (!userText) return
         const id = data?.id
         if (id && processed.get(sessionId) === id) return
-        primeTurn(sessionId, userText, { messageId: id, echo: sourceKind === 'living-proactive' }).catch(() => {})
-        return
+        // 返回 Promise 不改变宿主行为（事件回调返回值被忽略），测试/调用方可等待兜底推进完成。
+        return primeTurn(sessionId, userText, { messageId: id, echo: sourceKind === 'living-proactive' }).catch(() => {})
       }
       if (event.type === 'assistant/message') {
         const text = textOfMessage(data) || textOfMessage(event.data?.message) || textOfMessage(event.data)
-        if (text) captureAssistant(sessionId, text, Date.now()).catch(() => {})
+        if (text) return captureAssistant(sessionId, text, Date.now()).catch(() => {})
       }
     } catch { /* ignore */ }
   })

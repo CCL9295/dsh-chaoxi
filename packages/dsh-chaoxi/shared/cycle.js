@@ -22,6 +22,15 @@ const FLOW_LEVEL = Object.freeze({ light: 0.2, medium: 0.55, heavy: 1 })
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
 function round3(v) { return Math.round(v * 1000) / 1000 }
 
+function validDateStr(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw || '').trim())
+  if (!m) return ''
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
+  const dt = new Date(Date.UTC(y, mo - 1, d))
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return ''
+  return `${m[1]}-${m[2]}-${m[3]}`
+}
+
 export function normalizeCycle(raw) {
   const r = raw && typeof raw === 'object' ? raw : {}
   const int = (v, lo, hi, fb) => {
@@ -37,7 +46,7 @@ export function normalizeCycle(raw) {
     enabled: r.enabled === true,
     lengthDays: int(r.lengthDays, 21, 35, 28),
     periodDays: int(r.periodDays, 3, 7, 5),
-    lastStart: typeof r.lastStart === 'string' ? r.lastStart.slice(0, 10) : '',
+    lastStart: validDateStr(r.lastStart),
     jitterDays: int(r.jitterDays, 0, 3, 1),
     flow,
     painSensitivity: num(r.painSensitivity, 0, 1, 0.6),
@@ -144,7 +153,10 @@ export function cycleState(cfgRaw, now = Date.now()) {
     : 0
   const fertile = phase === 'ovulation'
   const jitter = cfg.jitterDays > 0 ? (hashString(cfg.lastStart) % (cfg.jitterDays * 2 + 1)) - cfg.jitterDays : 0
-  const nextStartMs = start + (cfg.lengthDays + jitter) * 86400000
+  const periodLen = Math.max(1, cfg.lengthDays + jitter)
+  let nextDay = start + periodLen
+  while (nextDay <= today) nextDay += periodLen
+  const nextStartMs = nextDay * 86400000
   const nd = new Date(nextStartMs)
   const nextStart = `${nd.getUTCFullYear()}-${String(nd.getUTCMonth() + 1).padStart(2, '0')}-${String(nd.getUTCDate()).padStart(2, '0')}`
 

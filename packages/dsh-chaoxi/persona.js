@@ -30,7 +30,18 @@ function emptyProfile() {
   return p
 }
 
-/** 白名单键、trim ≤200、数值有限且 0–999、生日必须是 YYYY-MM-DD。 */
+/** 真实日历生日校验：YYYY-MM-DD 格式、合理年份（≥1900）、Date 往返一致且不晚于今天。 */
+export function isValidBirthday(birthday, now = new Date()) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(birthday || ''))
+  if (!m) return false
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
+  if (y < 1900 || y > 2200 || mo < 1 || mo > 12 || d < 1 || d > 31) return false
+  const dt = new Date(y, mo - 1, d)
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return false
+  return dt.getTime() <= now.getTime()
+}
+
+/** 白名单键、trim ≤200、数值有限且 0–999、生日必须是真实日历且不晚于今天。 */
 export function normalizeProfile(raw) {
   const out = emptyProfile()
   if (!raw || typeof raw !== 'object') return out
@@ -39,7 +50,7 @@ export function normalizeProfile(raw) {
     if (v === undefined || v === null) continue
     out[k] = String(v).trim().slice(0, 200)
   }
-  if (out.birthday && !/^\d{4}-\d{2}-\d{2}$/.test(out.birthday)) out.birthday = ''
+  if (out.birthday && !isValidBirthday(out.birthday)) out.birthday = ''
   for (const k of PROFILE_NUM_KEYS) {
     const v = raw[k]
     if (v === undefined || v === null || v === '') continue
@@ -47,6 +58,51 @@ export function normalizeProfile(raw) {
     out[k] = Number.isFinite(n) && n >= 0 && n <= 999 ? Math.round(n * 10) / 10 : null
   }
   return out
+}
+
+/** 人物资料 20 键的中文标签、单位与推荐展示顺序（也是提示词注入顺序）。 */
+const PROFILE_LABELS = Object.freeze({
+  name: '姓名', nickname: '昵称', birthday: '生日', age: '年龄', heightCm: '身高', weightKg: '体重',
+  zodiac: '星座', bloodType: '血型', cup: '罩杯', bustCm: '胸围', waistCm: '腰围', hipCm: '臀围',
+  legCm: '腿长', armCm: '手长', shoulderCm: '肩宽', thighCm: '大腿围', footCm: '脚码',
+  hair: '发色', eyes: '瞳色', note: '备注',
+})
+const PROFILE_UNITS = Object.freeze({
+  age: '岁', heightCm: 'cm', weightKg: 'kg', bustCm: 'cm', waistCm: 'cm', hipCm: 'cm',
+  legCm: 'cm', armCm: 'cm', shoulderCm: 'cm', thighCm: 'cm', footCm: 'cm',
+})
+const PROFILE_ORDER = Object.freeze([
+  'name', 'nickname', 'birthday', 'age', 'heightCm', 'weightKg', 'zodiac', 'bloodType', 'cup',
+  'bustCm', 'waistCm', 'hipCm', 'legCm', 'armCm', 'shoulderCm', 'thighCm', 'footCm', 'hair', 'eyes', 'note',
+])
+
+/**
+ * 把人物资料压成一行注入文本：`【人物资料】姓名：…；年龄：…；…`。
+ * - 只输出 fieldFlags 未关闭的字段（眼睛开关控制是否随人设注入提示词；仅背面 12 键同时控制人物卡背面显示）；
+ * - 生日存在而年龄/星座缺失时按生日推算；
+ * - 总长受 cap 限制（默认 600 字），没有可注入字段时返回空串。
+ */
+export function formatProfileLine(profile, fieldFlags, opts = {}) {
+  const p = normalizeProfile(profile)
+  if (p.birthday) {
+    if (p.age === null) p.age = ageFromBirthday(p.birthday)
+    if (!p.zodiac) p.zodiac = zodiacFromBirthday(p.birthday)
+  }
+  const flags = normalizeFieldFlags(fieldFlags)
+  const parts = []
+  for (const k of PROFILE_ORDER) {
+    if (flags[k] === false) continue
+    const v = p[k]
+    if (v === null || v === undefined || v === '') continue
+    const text = String(v).trim()
+    if (!text) continue
+    parts.push(`${PROFILE_LABELS[k] || k}：${text}${PROFILE_UNITS[k] || ''}`)
+  }
+  if (!parts.length) return ''
+  const cap = Math.max(40, Number(opts.cap) || 600)
+  const out = `【人物资料】${parts.join('；')}`
+  const chars = [...out]
+  return chars.length <= cap ? out : `${chars.slice(0, cap - 1).join('')}…`
 }
 
 export function normalizeFieldFlags(raw) {
@@ -58,9 +114,8 @@ export function normalizeFieldFlags(raw) {
 /** 生日 → 年龄（没过生日按整年减一）。 */
 export function ageFromBirthday(birthday, now = new Date()) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(birthday || ''))
-  if (!m) return null
+  if (!m || !isValidBirthday(birthday, now)) return null
   const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3])
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
   let age = now.getFullYear() - y
   const before = now.getMonth() + 1 < mo || (now.getMonth() + 1 === mo && now.getDate() < d)
   if (before) age -= 1
@@ -75,10 +130,10 @@ const ZODIAC = Object.freeze([
 
 /** 生日 → 星座；3-21 白羊、12-22 摩羯这类边界按表（当日即换座）。 */
 export function zodiacFromBirthday(birthday) {
+  if (!isValidBirthday(birthday)) return ''
   const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(birthday || ''))
   if (!m) return ''
   const mo = Number(m[1]), d = Number(m[2])
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return ''
   const cur = ZODIAC[mo - 1]
   if (d >= cur[1]) return cur[2]
   return ZODIAC[(mo - 2 + 12) % 12][2]
@@ -124,20 +179,27 @@ export async function readPersonaStore() {
   }
 }
 
-/** 写 living/persona.json（只写传进来的字段，未传的保持原值；profile 按传入对象整体覆盖键）。 */
-export async function writePersonaStore(patch = {}) {
-  const cur = await readPersonaStore()
-  const next = {
-    full: patch.full !== undefined ? String(patch.full) : cur.full,
-    summary: patch.summary !== undefined ? String(patch.summary) : cur.summary,
-    profile: patch.profile !== undefined ? normalizeProfile({ ...cur.profile, ...patch.profile }) : cur.profile,
-    fieldFlags: patch.fieldFlags !== undefined ? normalizeFieldFlags({ ...cur.fieldFlags, ...patch.fieldFlags }) : cur.fieldFlags,
-    updatedAt: new Date().toISOString(),
+let personaWriteChain = Promise.resolve()
+
+/** 写 living/persona.json（只写传进来的字段，未传的保持原值；profile 按传入对象整体覆盖键）。串行化避免并发读-改-写互相覆盖。 */
+export function writePersonaStore(patch = {}) {
+  const run = async () => {
+    const cur = await readPersonaStore()
+    const next = {
+      full: patch.full !== undefined ? String(patch.full) : cur.full,
+      summary: patch.summary !== undefined ? String(patch.summary) : cur.summary,
+      profile: patch.profile !== undefined ? normalizeProfile({ ...cur.profile, ...patch.profile }) : cur.profile,
+      fieldFlags: patch.fieldFlags !== undefined ? normalizeFieldFlags({ ...cur.fieldFlags, ...patch.fieldFlags }) : cur.fieldFlags,
+      updatedAt: new Date().toISOString(),
+    }
+    const of = livingPaths()
+    await fsp.mkdir(of.root, { recursive: true })
+    await atomicWriteJSON(of.personaFile, next)
+    return next
   }
-  const of = livingPaths()
-  await fsp.mkdir(of.root, { recursive: true })
-  await atomicWriteJSON(of.personaFile, next)
-  return next
+  const pending = personaWriteChain.then(run, run)
+  personaWriteChain = pending.catch(() => {})
+  return pending
 }
 
 import { callLLM } from './shared/llm.js'
@@ -159,19 +221,27 @@ function withClass(sections) {
  */
 export function attachPersona(ctx) {
   let cache = { raw: null, sections: [], degraded: false }
+  let loadCache = { at: 0, value: null }
 
   async function load() {
+    if (loadCache.value && Date.now() - loadCache.at < 300) return loadCache.value
     const src = await readPersonaSource()
     const store = await readPersonaStore()
+    const srcActive = Boolean(src && src.enabled)
     const customFull = store.full.trim() ? store.full : ''
-    const full = customFull || (src ? src.text : '')
-    return {
+    const full = customFull || (srcActive ? src.text : '')
+    const value = {
       found: Boolean(full && full.trim()),
       full,
       summary: store.summary.trim(),
-      source: customFull ? 'custom' : (src ? 'persona-studio' : ''),
+      source: customFull ? 'custom' : (srcActive ? 'persona-studio' : ''),
       sourceFile: src ? src.file : personaSourceFile(),
+      profile: store.profile,
+      fieldFlags: store.fieldFlags,
+      updatedAt: store.updatedAt,
     }
+    loadCache = { at: Date.now(), value }
+    return value
   }
 
   function sectionsOf(full) {
@@ -185,15 +255,18 @@ export function attachPersona(ctx) {
   async function render(mode, userText = '') {
     const cfg = ctx.living.config
     const st = await load()
-    if (!st.found) return ''
+    const profileLine = formatProfileLine(st.profile, st.fieldFlags)
+    const withProfile = (text) => (text ? (profileLine ? `${text}\n${profileLine}` : text) : profileLine)
     const markers = Boolean(cfg.markers)
     if (mode === 'daily' && st.summary) {
-      return markers ? `<living:persona mode="daily">\n${st.summary}\n</living:persona>` : st.summary
+      const body = markers ? `<living:persona mode="daily">\n${st.summary}\n</living:persona>` : st.summary
+      return withProfile(body)
     }
+    if (!st.found) return profileLine
     const { sections } = sectionsOf(st.full)
-    if (!sections.length) return ''
+    if (!sections.length) return withProfile('')
     const out = renderPersona({ mode, sections, userText, between: '\n\n', markers })
-    return out.text
+    return withProfile(out.text)
   }
 
   ctx.living.renderPersona = render
@@ -217,8 +290,7 @@ export function attachPersona(ctx) {
   // 人设页：读写全量/简化人设
   ctx.living.personaData = async () => {
     const st = await load()
-    const store = await readPersonaStore()
-    const profile = { ...store.profile }
+    const profile = { ...st.profile }
     if (profile.birthday) {
       if (profile.age === null) profile.age = ageFromBirthday(profile.birthday)
       if (!profile.zodiac) profile.zodiac = zodiacFromBirthday(profile.birthday)
@@ -228,17 +300,18 @@ export function attachPersona(ctx) {
       source: st.source,
       sourceFile: st.sourceFile,
       full: st.found ? st.full : '',
-      summary: store.summary,
+      summary: st.summary,
       profile,
-      fieldFlags: store.fieldFlags,
-      profileInject: false,
-      updatedAt: store.updatedAt,
-      chars: { full: st.found ? st.full.length : 0, summary: store.summary.length },
+      fieldFlags: st.fieldFlags,
+      profileInject: true,
+      updatedAt: st.updatedAt,
+      chars: { full: st.found ? st.full.length : 0, summary: st.summary.length },
     }
   }
   ctx.living.savePersona = async (patch = {}) => {
     await writePersonaStore(patch)
     cache = { raw: null, sections: [], degraded: false }
+    loadCache = { at: 0, value: null }
     return ctx.living.personaData()
   }
 }

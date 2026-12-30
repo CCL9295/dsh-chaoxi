@@ -35,23 +35,29 @@ function count(hay, w) {
 
 export function classifyEvent(text) {
   const src = String(text ?? '').toLowerCase()
+  const genericSet = new Set(GENERIC_PRAISE.map((w) => w.toLowerCase()))
   let best = null
   for (const [type, words] of Object.entries(EVENT_WORDS)) {
     let n = 0
     const matched = []
     for (const w of words) {
-      const c = count(src, w.toLowerCase())
+      const lw = w.toLowerCase()
+      // 泛词交给被夸分支统一处理（需有对象且未否定），避免双重计数
+      if (type === '被夸' && genericSet.has(lw)) continue
+      const c = count(src, lw)
       if (c) { n += c; matched.push(w) }
     }
     if (type === '被夸') {
       // 泛词单独出现不算；必须有称呼对象
       const hasTarget = TARGET_WORDS.some((t) => src.includes(t.toLowerCase()))
-      for (const w of GENERIC_PRAISE) {
-        const c = count(src, w)
-        if (!c) continue
-        const i = src.indexOf(w)
-        const negated = NEG_PREFIX.test(src.slice(Math.max(0, i - 3), i))
-        if (hasTarget && !negated) { n += c }
+      if (hasTarget) {
+        for (const w of GENERIC_PRAISE) {
+          const c = count(src, w)
+          if (!c) continue
+          const i = src.indexOf(w)
+          const negated = NEG_PREFIX.test(src.slice(Math.max(0, i - 3), i))
+          if (!negated) { n += c; matched.push(w) }
+        }
       }
     }
     if (best === null || n > best.count) best = { type, count: n, matched }

@@ -21,31 +21,82 @@ const NEED_KEYS = ['energy', 'sleepiness', 'sleepDebt', 'hunger', 'thirst', 'fat
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
 function r3(v) { return Math.round(v * 1000) / 1000 }
 
+const HORMONE_BIAS_KEYS = ['valence', 'arousal', 'control', 'anxiety', 'affection', 'shame']
+const HORMONE_CURVE_PHASES = ['follicular', 'ovulation', 'luteal', 'premenstrual']
+const HORMONE_ID_RE = /^[a-z][a-z0-9_]{1,23}$/
+
+function boundedNum(raw, def, min, max, label, errors) {
+  if (raw === undefined || raw === null) return def
+  if (raw === '') {
+    errors.push(`${label} 不能为空`)
+    return def
+  }
+  const n = Number(raw)
+  if (!Number.isFinite(n)) {
+    errors.push(`${label} 需为数字`)
+    return def
+  }
+  if (n < min || n > max) {
+    errors.push(`${label} 需在 ${min}–${max} 之间`)
+    return def
+  }
+  return n
+}
+
+/**
+ * 自定义激素的唯一清洗/校验口径：validateHormoneDraft 与 normalizeCustomHormones 共用。
+ * 返回 { draft, errors }；errors 非空表示该定义不可保存/加载时会被丢弃。
+ */
+function sanitizeHormoneDraft(raw) {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const errors = []
+  const id = typeof r.id === 'string' ? r.id.trim().toLowerCase() : ''
+  if (!HORMONE_ID_RE.test(id)) errors.push('id 需为 2–24 位小写字母/数字/下划线，且以字母开头')
+  else if (HORMONE_KEYS.includes(id)) errors.push(`id 与现有激素重复：${id}`)
+  const name = typeof r.name === 'string' && r.name.trim() ? [...r.name.trim()].slice(0, 20).join('') : ''
+  if (!name) errors.push('缺少 name')
+  const halfLifeMin = Math.round(boundedNum(r.halfLifeMin, 60, 5, 2880, 'halfLifeMin', errors))
+  const curveIn = r.curve && typeof r.curve === 'object' && !Array.isArray(r.curve) ? r.curve : {}
+  if (r.curve !== undefined && (!r.curve || typeof r.curve !== 'object' || Array.isArray(r.curve))) errors.push('curve 需为对象')
+  const curve = {}
+  for (const ph of HORMONE_CURVE_PHASES) curve[ph] = r3(clamp(boundedNum(curveIn[ph], 0.4, 0, 1, `curve.${ph}`, errors), 0, 1))
+  const biasIn = r.bias && typeof r.bias === 'object' && !Array.isArray(r.bias) ? r.bias : {}
+  if (r.bias !== undefined && (!r.bias || typeof r.bias !== 'object' || Array.isArray(r.bias))) errors.push('bias 需为对象')
+  const bias = {}
+  for (const k of HORMONE_BIAS_KEYS) bias[k] = r3(clamp(boundedNum(biasIn[k], 0, -0.125, 0.125, `bias.${k}`, errors), -0.125, 0.125))
+  const events = {}
+  if (r.events !== undefined) {
+    if (!r.events || typeof r.events !== 'object' || Array.isArray(r.events)) {
+      errors.push('events 需为对象')
+    } else {
+      const entries = Object.entries(r.events)
+      if (entries.length > 32) errors.push('events 最多 32 项')
+      for (const [rawKey, rawVal] of entries.slice(0, 32)) {
+        const key = String(rawKey).trim()
+        if (!key) { errors.push('events 事件名不能为空'); continue }
+        if ([...key].length > 32) { errors.push(`events 事件名过长：${key.slice(0, 12)}…`); continue }
+        if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) { errors.push(`events.${key} 需为有限数字`); continue }
+        if (rawVal < -1 || rawVal > 1) { errors.push(`events.${key} 需在 -1–1 之间`); continue }
+        const v = r3(rawVal)
+        if (v !== 0) events[key] = v
+      }
+    }
+  }
+  if (!Object.values(bias).some((v) => v !== 0) && !Object.keys(events).length) errors.push('bias 与 events 不能全为空')
+  const note = typeof r.note === 'string' ? [...r.note.trim()].slice(0, 160).join('') : ''
+  return { draft: { id, name, halfLifeMin, curve, bias, events, note }, errors }
+}
+
 /** 自定义激素校验（与 hormone-draft 同口径，保存生效用；不进 17 项基础表）。 */
 export function normalizeCustomHormones(raw) {
   const list = Array.isArray(raw) ? raw : []
   const out = []
   const seen = new Set()
   for (const r of list) {
-    if (!r || typeof r !== 'object') continue
-    const id = typeof r.id === 'string' ? r.id.trim().toLowerCase() : ''
-    if (!/^[a-z][a-z0-9_]{1,23}$/.test(id) || HORMONE_KEYS.includes(id) || seen.has(id)) continue
-    const name = [...String(r.name || '').trim()].slice(0, 20).join('')
-    if (!name) continue
-    const halfLifeMin = Math.round(clamp(Number(r.halfLifeMin) || 60, 5, 2880))
-    const curveIn = r.curve && typeof r.curve === 'object' ? r.curve : {}
-    const curve = {}
-    for (const ph of ['follicular', 'ovulation', 'luteal', 'premenstrual']) curve[ph] = r3(clamp(Number.isFinite(Number(curveIn[ph])) ? Number(curveIn[ph]) : 0.4, 0, 1))
-    const biasIn = r.bias && typeof r.bias === 'object' ? r.bias : {}
-    const bias = {}
-    for (const k of ['valence', 'arousal', 'control', 'anxiety', 'affection', 'shame']) bias[k] = r3(clamp(Number.isFinite(Number(biasIn[k])) ? Number(biasIn[k]) : 0, -0.125, 0.125))
-    const events = {}
-    if (r.events && typeof r.events === 'object') {
-      for (const [k, v] of Object.entries(r.events)) if (typeof k === 'string' && k.length <= 16 && Number.isFinite(Number(v))) events[k] = r3(clamp(Number(v), -1, 1))
-    }
-    if (!Object.values(bias).some((v) => v !== 0) && !Object.keys(events).length) continue
-    seen.add(id)
-    out.push({ id, name, halfLifeMin, curve, bias, events, note: [...String(r.note || '').trim()].slice(0, 160).join('') })
+    const { draft, errors } = sanitizeHormoneDraft(r)
+    if (errors.length || !draft.id || seen.has(draft.id)) continue
+    seen.add(draft.id)
+    out.push(draft)
     if (out.length >= 12) break
   }
   return out
@@ -253,33 +304,9 @@ export const DRAFT_LIMITS = Object.freeze({
   halfLifeMin: [5, 2880], curve: [0, 1], bias: [-0.125, 0.125], weight: [-1, 1], note: 160,
 })
 
-function numOr(v, fb = 0) { const n = Number(v); return Number.isFinite(n) ? n : fb }
-
 /** 校验并裁剪一份自定义激素定义；返回 { draft, errors }（errors 非空表示不可用）。 */
 export function validateHormoneDraft(raw) {
-  const r = raw && typeof raw === 'object' ? raw : {}
-  const errors = []
-  const id = typeof r.id === 'string' ? r.id.trim().toLowerCase() : ''
-  if (!/^[a-z][a-z0-9_]{1,23}$/.test(id)) errors.push('id 需为 2–24 位小写字母/数字/下划线')
-  if (HORMONE_KEYS.includes(id)) errors.push(`id 与现有激素重复：${id}`)
-  const name = typeof r.name === 'string' && r.name.trim() ? [...r.name.trim()].slice(0, 20).join('') : ''
-  if (!name) errors.push('缺少 name')
-  const [hlLo, hlHi] = DRAFT_LIMITS.halfLifeMin
-  const halfLifeMin = Math.round(clamp(numOr(r.halfLifeMin, 60), hlLo, hlHi))
-  const curveIn = r.curve && typeof r.curve === 'object' ? r.curve : {}
-  const curve = {}
-  for (const ph of ['follicular', 'ovulation', 'luteal', 'premenstrual']) curve[ph] = Math.round(clamp(numOr(curveIn[ph], 0.4), 0, 1) * 1000) / 1000
-  const biasIn = r.bias && typeof r.bias === 'object' ? r.bias : {}
-  const bias = {}
-  for (const k of ['valence', 'arousal', 'control', 'anxiety', 'affection', 'shame']) bias[k] = Math.round(clamp(numOr(biasIn[k], 0), -0.125, 0.125) * 1000) / 1000
-  const events = {}
-  if (r.events && typeof r.events === 'object') {
-    for (const [k, v] of Object.entries(r.events)) if (k) events[k] = Math.round(clamp(numOr(v, 0), -1, 1) * 100) / 100
-  }
-  const note = typeof r.note === 'string' ? [...r.note.trim()].slice(0, DRAFT_LIMITS.note).join('') : ''
-  const draft = { id, name, halfLifeMin, curve, bias, events, note }
-  if (!Object.keys(bias).some((k) => bias[k] !== 0) && !Object.keys(events).length) errors.push('bias 与 events 不能全为空')
-  return { draft, errors }
+  return sanitizeHormoneDraft(raw)
 }
 
 /**
@@ -287,7 +314,7 @@ export function validateHormoneDraft(raw) {
  * 30 全开时总偏置仍 ≤ 各维范围的 25%，防止「被激素牵着走」。
  * 返回的是 0–1 刻度上的偏置量（valence/anxiety 等再 ×2 换算到 -1~1 的 valence、0~1 的其余维）。
  */
-export function hormoneBias(hormones, cycle, needs, affectRanges, customHormones = []) {
+export function hormoneBias(hormones, cycle, needs, customHormones = []) {
   const h = hormones && typeof hormones === 'object' ? hormones : {}
   const n = (k, d) => (Number.isFinite(Number(h[k])) ? Number(h[k]) : d)
   const e2 = n('estradiol', 0.4), p4 = n('progesterone', 0.1), cort = n('cortisol', 0.4), adr = n('adrenaline', 0.1)
@@ -302,7 +329,6 @@ export function hormoneBias(hormones, cycle, needs, affectRanges, customHormones
     anxiety: 0.30 * Math.max(0, cort - 0.4) + 0.20 * adr + 0.15 * pms - 0.15 * (e2 - 0.4) - 0.10 * (oxy - 0.2),
     affection: 0.30 * (oxy - 0.2) + 0.15 * (endo - 0.2) + 0.10 * (da - 0.3),
     shame: 0.20 * pms + 0.15 * Math.max(0, cort - 0.5) - 0.10 * (t - 0.2),
-    shame0: 0,
   }
   for (const ch of customHormones || []) {
     const v = Number(h[ch.id])
@@ -316,7 +342,6 @@ export function hormoneBias(hormones, cycle, needs, affectRanges, customHormones
   const maxBias = 0.125 // ±0.25 范围 × 25% = 0.125（0–1 刻度）
   const out = {}
   for (const [k, v] of Object.entries(raw)) {
-    if (k === 'shame0') continue
     out[k] = Math.round(clamp(v, -maxBias, maxBias) * 1000) / 1000
   }
   return out

@@ -240,13 +240,13 @@ function auditOf(m, action, rec, now) {
 /**
  * 加入一条陈述。
  * - 同一 object 的相反 predicate（like ↔ dislike）：旧陈述写 validTo + supersededBy 退场（不删、默认不召回、可纠正）；
- * - 同 key 的旧陈述：合并并升置信（+0.05，封顶 1）；
+ * - 同 key 的旧陈述：合并并升置信（+0.05，封顶 1）；传 forceNew 时跳过合并，用于纠正并让旧条退场；
  * - 新陈述的置信度按 source：user_said 0.9 / observed 0.45 / inferred 0.4；
  * - 扩展：category/scope/scene/meta/source/extraConfidence，用于统一记忆的工作域记录。
  */
-export function addClaim(mem, { text, predicate = 'fact', object = '', importance = 0.5, important = false, source = 'user_said', now = Date.now(), category = '', scope = '', scene = '', meta = {}, confidence = null }) {
+export function addClaim(mem, { text, predicate = 'fact', object = '', importance = 0.5, important = false, source = 'user_said', now = Date.now(), category = '', scope = '', scene = '', meta = {}, confidence = null, forceNew = false }) {
   const m = normalizeMemory(mem || {})
-  const body = String(text || '').trim()
+  const body = [...String(text || '').trim()].slice(0, 240).join('')
   if (!body) return { mem: m, claim: null, superseded: [] }
   const obj = String(object || '').trim()
   const key = `${predicate}:${obj || body}`
@@ -265,7 +265,7 @@ export function addClaim(mem, { text, predicate = 'fact', object = '', importanc
       }
     }
   }
-  const exist = m.claims.find((c) => c.key === key && !c.supersededBy)
+  const exist = forceNew ? null : m.claims.find((c) => c.key === key && !c.supersededBy)
   if (exist) {
     exist.confidence = r3(Math.min(1, exist.confidence + 0.05))
     exist.importance = r3(Math.max(exist.importance, importance))

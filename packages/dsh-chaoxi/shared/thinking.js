@@ -5,8 +5,7 @@
  */
 
 import { innerWordOf } from './mask.js'
-import { outbound } from './behavior.js'
-import { influences } from './behavior.js'
+import { outbound, influences } from './behavior.js'
 
 const THOUGHTS = Object.freeze({
   委屈: '有点委屈，不想先服软',
@@ -36,6 +35,8 @@ function intentOf(affect) {
  * @param {object} physio state.physio
  * @param {{weak?:boolean, intensity?:number}} opts
  */
+function clipCP(s, n) { const a = [...String(s ?? '')]; return a.length <= n ? a.join('') : a.slice(0, n).join('') }
+
 export function buildThinkingLine(affect, physio, opts = {}) {
   const ep = affect?.episode && typeof affect.episode === 'object' ? affect.episode : {}
   const inner = ep.inner || innerWordOf(ep.label || '平静') || '平静'
@@ -50,7 +51,7 @@ export function buildThinkingLine(affect, physio, opts = {}) {
   if (weak) {
     const tail = `${extra[0] || inf || ''}`.trim()
     const body = tail ? `${thought}；${tail}` : thought
-    return `【内心】${body}（只是念头，别照说）`.slice(0, 60)
+    return clipCP(`【内心】${body}（只是念头，别照说）`, 60)
   }
   const intent = intentOf(affect)
   const parts = [thought]
@@ -58,7 +59,7 @@ export function buildThinkingLine(affect, physio, opts = {}) {
   else if (inf) parts.push(inf)
   const b = outbound(affect, physio)
   const tail = intent ? `｜${intent}` : `｜回话劲头 ${Math.round(b.verbosity * 100)}%`
-  return `【内心】${parts.join('；')}${tail}（只是念头，别照说）`.slice(0, 120)
+  return clipCP(`【内心】${parts.join('；')}${tail}（只是念头，别照说）`, 120)
 }
 
 /** R2：草稿 vs 成稿差分 → 一条表达经验（只记录，不自动改人设）。 */

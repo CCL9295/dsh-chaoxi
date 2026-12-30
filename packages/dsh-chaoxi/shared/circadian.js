@@ -18,9 +18,16 @@ export function parseClock(s, fallbackMin) {
 export function normalizeCircadian(raw) {
   const r = raw && typeof raw === 'object' ? raw : {}
   const c = r.chronotype
+  const validClock = (v) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? '').trim())
+    if (!m) return false
+    const h = Number(m[1]), mi = Number(m[2])
+    return h >= 0 && h <= 23 && mi >= 0 && mi < 60
+  }
+  const norm = (v, fb) => (validClock(v) ? clockLabel(parseClock(String(v).trim(), parseClock(fb, 0))) : fb)
   return {
-    wakeTime: typeof r.wakeTime === 'string' ? r.wakeTime : CIRCADIAN_DEFAULTS.wakeTime,
-    sleepTime: typeof r.sleepTime === 'string' ? r.sleepTime : CIRCADIAN_DEFAULTS.sleepTime,
+    wakeTime: norm(r.wakeTime, CIRCADIAN_DEFAULTS.wakeTime),
+    sleepTime: norm(r.sleepTime, CIRCADIAN_DEFAULTS.sleepTime),
     chronotype: c === 'morning' || c === 'evening' || c === 'neutral' ? c : 'neutral',
   }
 }
@@ -72,15 +79,17 @@ export function circadianState(cfgRaw, now = Date.now()) {
   // 警觉：03–05 谷 .35，10 .75，14 .55，17 .8，22 .45
   const alertPts = [[0, .45], [180, .35], [300, .35], [600, .75], [840, .55], [1020, .8], [1320, .45], [1440, .45]]
   const tempPts = [[0, -0.1], [240, -0.25], [1020, 0.25], [1440, -0.1]]
+  // 早型整体提前 30 分钟、晚型整体推后 30 分钟：用偏移后的钟点查同一条基准曲线
   let shift = 0
-  if (cfg.chronotype === 'morning') shift = -30
-  if (cfg.chronotype === 'evening') shift = 30
+  if (cfg.chronotype === 'morning') shift = 30
+  if (cfg.chronotype === 'evening') shift = -30
+  const sm = (m + shift + 1440) % 1440
 
   return {
-    cortisol: Math.round(clamp01(interpTime(cortisolPts, (m + 1440 + shift) % 1440)) * 1000) / 1000,
-    melatonin: Math.round(clamp01(interpTime(melPts, m)) * 1000) / 1000,
-    alertness: Math.round(clamp01(interpTime(alertPts, m)) * 1000) / 1000,
-    tempOffsetC: Math.round(interpTime(tempPts, m) * 100) / 100,
+    cortisol: Math.round(clamp01(interpTime(cortisolPts, sm)) * 1000) / 1000,
+    melatonin: Math.round(clamp01(interpTime(melPts, sm)) * 1000) / 1000,
+    alertness: Math.round(clamp01(interpTime(alertPts, sm)) * 1000) / 1000,
+    tempOffsetC: Math.round(interpTime(tempPts, sm) * 100) / 100,
     asleep: isAsleep(now, cfg),
     minute: m,
   }

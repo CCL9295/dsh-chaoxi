@@ -62,8 +62,11 @@ export function validateManifest(raw, { official = false } = {}) {
   const pages = []
   if (raw.pages !== undefined) {
     if (!Array.isArray(raw.pages)) throw new Error('pages 必须是数组')
+    const seenPages = new Set()
     for (const pg of raw.pages) {
       if (!isObj(pg) || typeof pg.id !== 'string' || !PAGE_ID_RE.test(pg.id)) throw new Error('pages[].id 非法')
+      if (seenPages.has(pg.id)) throw new Error(`pages[].id 重复：${pg.id}`)
+      seenPages.add(pg.id)
       pages.push({
         id: pg.id,
         title: typeof pg.title === 'string' && pg.title.trim() ? pg.title.trim().slice(0, 40) : pg.id,
@@ -172,13 +175,18 @@ export function createPluginRegistry({ dir, log = () => {} } = {}) {
       })
       return
     }
-    if (records.has(manifest.id) && records.get(manifest.id).official) {
-      records.set(`!${dirName}`, { id: manifest.id, official: false, dir: fullDir, manifest, impl: null, status: 'error', error: `id 与官方插件冲突：${manifest.id}` })
+    const existing = records.get(manifest.id)
+    if (existing && (existing.official || existing.runtime)) {
+      records.set(`!${dirName}`, { id: manifest.id, official: false, dir: fullDir, manifest, impl: null, status: 'error', error: `id 与已注册插件冲突：${manifest.id}` })
+      return
+    }
+    if (existing && existing.dir && path.resolve(existing.dir) !== path.resolve(fullDir)) {
+      records.set(`!${dirName}`, { id: manifest.id, official: false, dir: fullDir, manifest, impl: null, status: 'error', error: `id 与用户目录插件重复：${manifest.id}` })
       return
     }
     const entryPath = path.resolve(fullDir, manifest.entry)
     if (!(entryPath === path.resolve(fullDir) || entryPath.startsWith(path.resolve(fullDir) + path.sep))) {
-      records.set(manifest.id, { id: manifest.id, official: false, dir: fullDir, manifest, impl: null, status: 'error', error: 'entry 越出插件目录' })
+      records.set(`!${dirName}`, { id: manifest.id, official: false, dir: fullDir, manifest, impl: null, status: 'error', error: 'entry 越出插件目录' })
       return
     }
     try {
@@ -187,13 +195,17 @@ export function createPluginRegistry({ dir, log = () => {} } = {}) {
       const impl = normalizeImpl(mod)
       records.set(manifest.id, { id: manifest.id, official: false, dir: fullDir, manifest, impl, status: 'loaded', error: null })
     } catch (err) {
-      records.set(manifest.id, { id: manifest.id, official: false, dir: fullDir, manifest, impl: null, status: 'error', error: `装载失败：${String(err?.message || err)}` })
+      records.set(`!${dirName}`, { id: manifest.id, official: false, dir: fullDir, manifest, impl: null, status: 'error', error: `装载失败：${String(err?.message || err)}` })
     }
   }
 
-  /** 重新扫描用户插件目录（官方插件保留）。单个插件坏掉只影响它自己。 */
+  /** 重新扫描用户插件目录（官方与运行期注册插件保留；运行期插件绑定的额外页面一并保留）。 */
   async function scan() {
-    for (const [id, rec] of [...records.entries()]) if (!rec.official) records.delete(id)
+    for (const [id, rec] of [...records.entries()]) {
+      if (rec.official || rec.runtime) continue
+      records.delete(id)
+      extraPages.delete(id)
+    }
     let entries = []
     try { entries = await fsp.readdir(dir, { withFileTypes: true }) } catch { entries = [] }
     for (const ent of entries) {
@@ -247,12 +259,41 @@ export function createPluginRegistry({ dir, log = () => {} } = {}) {
     const src = path.resolve(String(srcDir || ''))
     const raw = JSON.parse((await fsp.readFile(path.join(src, MANIFEST_FILE), 'utf8')).replace(/^\uFEFF/, ''))
     const manifest = validateManifest(raw, { official: false })
-    if (records.get(manifest.id)?.official) throw new Error(`id 与官方插件冲突：${manifest.id}`)
+    const prev = records.get(manifest.id)
+    if (prev?.official) throw new Error(`id 与官方插件冲突：${manifest.id}`)
+    if (prev?.runtime) throw new Error(`id 与运行期插件冲突：${manifest.id}`)
     const dest = path.join(dir, manifest.id)
+    if (path.resolve(src) === path.resolve(dest)) throw new Error('导入目录与插件目标目录相同，无需重复导入')
     await fsp.mkdir(dir, { recursive: true })
-    await fsp.rm(dest, { recursive: true, force: true })
-    await fsp.cp(src, dest, { recursive: true })
-    await scan()
+    const nonce = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+    const stage = path.join(dir, `.${manifest.id}.staging.${nonce}`)
+    const backup = path.join(dir, `.${manifest.id}.backup.${nonce}`)
+    let hadOld = false
+    try {
+      await fsp.cp(src, stage, { recursive: true })
+      try {
+        await fsp.rename(dest, backup)
+        hadOld = true
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err
+      }
+      try {
+        await fsp.rename(stage, dest)
+      } catch (err) {
+        if (hadOld) { try { await fsp.rename(backup, dest) } catch { /* 回滚失败保留 backup */ } }
+        throw err
+      }
+      if (hadOld) await fsp.rm(backup, { recursive: true, force: true }).catch(() => {})
+    } catch (err) {
+      await fsp.rm(stage, { recursive: true, force: true }).catch(() => {})
+      throw err
+    }
+    // 只装载刚导入的这一个，不触发全目录二次扫描。
+    if (prev && !prev.official && !prev.runtime) extraPages.delete(manifest.id)
+    records.delete(manifest.id)
+    extraPages.delete(manifest.id)
+    await loadUserDir(dest, manifest.id)
+    lastScan = new Date().toISOString()
     return { id: manifest.id, manifest }
   }
 

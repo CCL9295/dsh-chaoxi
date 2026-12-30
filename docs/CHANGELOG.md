@@ -1,10 +1,24 @@
 > 逐版更新记录（原 README 存档）。项目介绍与安装使用请回到仓库根目录的 [README](../README.md)。
 
-# dsh-living · 逐版更新记录
+# dsh-chaoxi · 逐版更新记录
 
 给 DeepSeek Harness（DSH）加一套「让角色活起来」的插件：**潮汐引擎（本地确定的情绪与身体）** + **一切皆插件的槽位体系** + **双域统一记忆 / 性格证据 / 关系账本 / 主动 / 世界层 / 自我与成长** + **每轮动态注入编排** + **人设分节加载** + **侧栏 9 页签面板（潮汐仪表主题）**。
 单包：宿主入口 `index.js` + 人设 `persona.js` + 浏览器界面 `client.js`，同一个 `package.json` 同时声明 `dsh.bundle` 与 `dsh.client`。原生 ESM，零外部运行时依赖，全部状态与配置留在本机 `~/.dsh/living/`；**默认路径不调用任何模型**。
 
+## v0.4.1.1 变化（同步 DSH 实际运行版本）
+
+把 DSH 里正在运行的那版代码并入仓库，并补齐对应测试；**90/90 通过**（不再依赖运行时刻）。
+
+| 项 | 落地 |
+|---|---|
+| 12 栏网格布局 | `client.js` 引入网格原语，各页签按 12 栏重排；潮汐页拆成左栏「人物卡」+ 右栏（潮汐盘 / 此刻 / 需求与体征 / 九维情绪三合一 / 最近事件 / 自定义激素 / 上一轮内心） |
+| 人物卡 | 潮汐页新增人物卡：正面立绘 + 姓名 / 年龄 / 身高体重 / 生日星座 / 当下状态，点「详细数据」翻面到背面字段网格，背面可逐项隐藏字段（写 `fieldFlags`） |
+| 视觉 | 蓝紫纸面渐变底 + 白卡 + 蓝紫主色（`#4c6ef5`），去掉宋体回退改无衬线，空立绘改为圆形字母徽章，暗色模式同步 |
+| 人设页 | 补结构化人物资料字段表单（生日 / 身高 / 体重 / 罩杯 / 围度 / 发色 / 瞳色等），保存后潮汐页人物卡即时反映 |
+| 自定义激素校验 | `validateHormoneDraft` 改为逐项返回错误（超界不再静默钳位，draft 对应字段回退默认值）；`normalizeCustomHormones` 丢弃有错的条目；`hormoneBias` 简化为 4 参签名 |
+| 世界层 | `advanceWorld` 首次推进回看最近 3 天（按本地日历日循环，跨夏令时不漂移），之后只补上次推进之后的部分；`eventText` 去掉未用的 dateKey 参数 |
+| 其他 | `store.js` / `persona.js` / `registry.js` / `official/index.js` 等随实际运行版同步；`package.json` 面板列表补「日志」、客户端槽位去掉 `conversation.input.left` |
+| 测试 | 改写 `borrow.test.js`（自定义激素逐项报错）、`v04.test.js`（世界层回看 3 天共 18 个时段、`hormoneBias` 4 参调用） |
 ## v0.4.1 变化（删冗余 + 独立日志页 + 立绘与人物资料）
 
 | 项 | 落地 |
@@ -76,7 +90,7 @@
 |---|---|---|
 | 宿主入口 | `index.js` | 注册 `ctx.living`；`agent/pre-step` + `session/event`（放行 `source.kind = user / living-proactive`）；槽位编排 `observe → compose`；`/api/living/*` 全部路由；插件注册表与面板 |
 | 人设 | `persona.js` | 读 `~/.dsh/persona-studio/config.json`（只读）；自定义 `~/.dsh/living/persona.json`；按模式分节渲染；`renderPersona / personaInfo / personaData / savePersona` |
-| 界面 | `client.js` | `__ModuleLoader__` 模块（id `dsh-living`）：侧栏「潮汐」面板 9 页签（潮汐/记忆/世界/主动/人设/自我/插件/设置/日志）+ 统一记忆/世界/outbox/页签排布 + 潮汐盘 + 立绘与人物卡 |
+| 界面 | `client.js` | `__ModuleLoader__` 模块（id `dsh-chaoxi`）：侧栏「潮汐」面板 9 页签（潮汐/记忆/世界/主动/人设/自我/插件/设置/日志）+ 统一记忆/世界/outbox/页签排布 + 潮汐盘 + 立绘与人物卡 |
 | 潮汐引擎 | `shared/{physiology,hormones,cycle,circadian,affect,occ,episode,mask,behavior,classify}.js` | 纯函数、本地确定性；OCC 四维 + PAD 标签 |
 | 模型辅助 | `shared/llm.js`、`persona.js` | 仅「AI 精简人设」显式触发时调宿主 LLM |
 | 认知与关系 | `shared/{workguard,thinking,recall,traits,promises,topics,empathy,ledger,proactive,world}.js` | 同上，0 模型调用；`recall.js` 同时承载角色域与工作域统一记忆、prime-memory JSONL 导入；`world.js` 确定性世界层 |
@@ -125,9 +139,9 @@ node scripts/install.mjs --no-pnpm
 node scripts/install.mjs --dsh-home D:\x\.dsh --profile desktop
 ```
 
-安装脚本：清理旧三包残留 → 把 `packages/dsh-living`（跳过 `test/` `node_modules/` `.git/`）复制到 `$DSH_HOME/plugins/dsh-living` → 备份并改写 profile `package.json`（`dependencies` + `dsh.profile.bundles`）→ 用 DSH 自带 pnpm 离线安装（失败退回手动拷入 `node_modules`）→ 校验必需文件。完成后**重启 DSH**。
+安装脚本：清理旧三包残留 → 把 `packages/dsh-chaoxi`（跳过 `test/` `node_modules/` `.git/`）复制到 `$DSH_HOME/plugins/dsh-chaoxi` → 备份并改写 profile `package.json`（`dependencies` + `dsh.profile.bundles`）→ 用 DSH 自带 pnpm 离线安装（失败退回手动拷入 `node_modules`）→ 校验必需文件。完成后**重启 DSH**。
 
-手工安装：复制 `packages/dsh-living` 到 `~/.dsh/plugins/dsh-living`，在 `~/.dsh/profiles/desktop/package.json` 的 `dependencies` 加 `"dsh-living": "file:../../plugins/dsh-living"`、`dsh.profile.bundles` 加 `"dsh-living"`，再 `pnpm install` 或复制进 `profiles/desktop/node_modules/dsh-living`。
+手工安装：复制 `packages/dsh-chaoxi` 到 `~/.dsh/plugins/dsh-chaoxi`，在 `~/.dsh/profiles/desktop/package.json` 的 `dependencies` 加 `"dsh-chaoxi": "file:../../plugins/dsh-chaoxi"`、`dsh.profile.bundles` 加 `"dsh-chaoxi"`，再 `pnpm install` 或复制进 `profiles/desktop/node_modules/dsh-chaoxi`。
 
 ## 使用
 
@@ -140,7 +154,7 @@ node scripts/install.mjs --dsh-home D:\x\.dsh --profile desktop
 
 ```powershell
 # 全部单元测试（14 套 90 例）
-node --test packages/dsh-living/test/
+node --test packages/dsh-chaoxi/test/
 
 # 单文件（在包目录下）
 node --test "test/*.test.js"
@@ -168,7 +182,7 @@ node --test test/plugin.test.js
 ### 目录结构
 
 ```
-packages/dsh-living/
+packages/dsh-chaoxi/
   package.json  cordis.patch.yml  LICENSE
   index.js  persona.js  client.js
   shared/      schema store affect occ episode mask physiology hormones cycle circadian classify
@@ -183,7 +197,7 @@ packages/dsh-living/
 ## 打包
 
 ```powershell
-node scripts/pack.mjs          # → dist/dsh-living-0.4.1.tgz（scripts/ examples/ 随包）
+node scripts/pack.mjs          # → dist/dsh-chaoxi-0.4.1.tgz（scripts/ examples/ 随包）
 ```
 
 `dist/` 不入库（见 `.gitignore`）。
@@ -191,7 +205,7 @@ node scripts/pack.mjs          # → dist/dsh-living-0.4.1.tgz（scripts/ exampl
 ## 卸载
 
 ```powershell
-node scripts/install.mjs --uninstall                # 移除 dsh-living，保留 ~/.dsh/living 数据
+node scripts/install.mjs --uninstall                # 移除 dsh-chaoxi，保留 ~/.dsh/living 数据
 node scripts/install.mjs --uninstall --purge-data   # 连 ~/.dsh/living 一起删（配置、状态、记忆、日志）
 node scripts/install.mjs --uninstall --keep-plugins # 不删 ~/.dsh/plugins 里的源码
 ```

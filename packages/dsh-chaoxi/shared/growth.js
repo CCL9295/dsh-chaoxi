@@ -30,15 +30,16 @@ export function shouldReview(state, interval = 12) {
   return turns > 0 && turns >= (done + 1) * interval
 }
 
-/** 生成一张复盘卡（不含模型调用）。 */
-export function makeReview(state, now = Date.now()) {
+/** 生成一张复盘卡（不含模型调用）。memory 可显式传入（记忆已独立存 memory/<sessionId>.json）。 */
+export function makeReview(state, now = Date.now(), memory = null) {
   const events = Array.isArray(state?.affect?.events) ? state.affect.events : []
   const counts = {}
   for (const e of events) if (e && e.type) counts[e.type] = (counts[e.type] || 0) + 1
   const topEvent = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || ''
   const ep = state?.affect?.episode?.label || '平静'
-  const mem = Array.isArray(state?.memory?.claims) ? state.memory.claims.length : 0
-  const eps = Array.isArray(state?.memory?.episodes) ? state.memory.episodes.length : 0
+  const memObj = memory && typeof memory === 'object' ? memory : state?.memory
+  const mem = Array.isArray(memObj?.claims) ? memObj.claims.length : 0
+  const eps = Array.isArray(memObj?.episodes) ? memObj.episodes.length : 0
   return {
     at: iso(now), turns: Number(state?.turn) || 0, episode: ep, topEvent, eventCount: events.length,
     memory: { claims: mem, episodes: eps },

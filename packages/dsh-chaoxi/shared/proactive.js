@@ -132,6 +132,10 @@ export function qualifyProactive(state, cfg = {}, now = Date.now(), opts = {}) {
   const idleMin = Number.isFinite(lastUser) ? (now - lastUser) / 60000 : Infinity
   if (idleMin < Number(cfg.proactive.idleMin ?? 120)) return { ...q, why: '对方刚说过话', code: 'recent' }
   const sinceLast = p.lastAt ? (now - p.lastAt) / 60000 : Infinity
+  if (p.nextAllowedAt && now < p.nextAllowedAt) {
+    const mins = Math.ceil((p.nextAllowedAt - now) / 60000)
+    return { ...q, why: `间隔没到（还需 ${mins} 分钟）`, code: 'interval' }
+  }
   if (sinceLast < q.intervalMin) return { ...q, why: `间隔没到（要 ${q.intervalMin} 分钟）`, code: 'interval' }
   const w = whyOf(state, now)
   // 加权骰子：基础线 × (0.5 + urge) × 时段因子 + 连续未中加成（+5%/次，上限 +20%）

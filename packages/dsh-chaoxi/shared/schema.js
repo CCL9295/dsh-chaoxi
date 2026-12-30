@@ -69,11 +69,11 @@ export function normalizePlugins(raw) {
   return out
 }
 
-/** 面板排布：{ order: string[], hidden: string[] }。 */
+/** 面板排布：{ order: string[], hidden: string[] }。设置页始终可见，不允许被写入 hidden。 */
 export function normalizePanels(raw) {
   const r = raw && typeof raw === 'object' ? raw : {}
   const arr = (v) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && x.length <= 160))].slice(0, 200) : [])
-  return { order: arr(r.order), hidden: arr(r.hidden) }
+  return { order: arr(r.order), hidden: arr(r.hidden).filter((id) => id !== 'settings') }
 }
 
 export const DEFAULT_CONFIG = Object.freeze({

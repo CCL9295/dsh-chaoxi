@@ -265,7 +265,8 @@ test('集成：人设自定义与AI精简 / 配置持久化 / OCC 与 ai-draft',
     // 状态接口带 version / mood / persona.source
     const st = await callApi(api, 'GET', '/api/living/state?sessionId=s-custom')
     assert.equal(st.body.ok, true)
-    assert.equal(st.body.version, '0.4.1')
+    const pkgVer = JSON.parse(await fsp.readFile(new URL('../package.json', import.meta.url), 'utf8')).version
+    assert.equal(st.body.version, pkgVer)
     assert.equal(typeof st.body.mood, 'string')
     assert.equal(st.body.persona.source, 'custom')
   } finally {

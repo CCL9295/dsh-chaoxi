@@ -18,11 +18,6 @@ const SLOTS = [
 function clip(s, n) { const a = [...String(s ?? '')]; return a.length <= n ? a.join('') : `${a.slice(0, n).join('')}…` }
 function pad2(n) { return String(n).padStart(2, '0') }
 function dayKeyOf(d) { const x = new Date(d); return `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}` }
-function parseDayKey(k) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(k || ''))
-  if (!m) return null
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-}
 function atTime(date, hhmm) {
   const [h, mi] = hhmm.split(':').map(Number)
   const d = new Date(date)
@@ -110,7 +105,7 @@ export function setWorldview(world, patch, now = Date.now()) {
   return w
 }
 
-function eventText(slot, world, dateKey, seed) {
+function eventText(slot, world, seed) {
   const wv = world.worldview
   const place = pick(wv.places.map((p) => p.name), seed + 1) || '窗边'
   const arc = wv.arcs.find((a) => a.status === 'open')
@@ -135,27 +130,26 @@ export function advanceWorld(raw, now = Date.now(), opts = {}) {
   const w = normalizeWorld(raw, now)
   const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
   const lookbackDays = Math.min(7, Math.max(1, Number(opts.lookbackDays) || 3))
-  let start = Number(w.clock.lastAdvanceAt) > 0 ? Number(w.clock.lastAdvanceAt) : Math.max(0, nowMs - lookbackDays * DAY)
-  // 首次运行：从今天 00:00 开始，补今天已经过去的时段
-  if (!(Number(w.clock.lastAdvanceAt) > 0)) {
-    const s = new Date(nowMs); s.setHours(0, 0, 0, 0)
-    start = s.getTime()
-  }
+  const earliest = Math.max(0, nowMs - lookbackDays * DAY)
+  const lastAdvance = Number(w.clock.lastAdvanceAt) > 0 ? Number(w.clock.lastAdvanceAt) : 0
+  // 首次运行回看最近 lookbackDays 天；之后只补上次推进之后的部分（同样封顶回看窗口，避免离线很久后循环数月）
+  const start = Math.min(nowMs, lastAdvance > 0 ? Math.max(lastAdvance, earliest) : earliest)
   const created = []
   const known = new Set(w.journal.map((e) => e.id))
-  const startDay = new Date(start); startDay.setHours(0, 0, 0, 0)
-  for (let dayMs = startDay.getTime(); dayMs <= nowMs; dayMs += DAY) {
-    const d = new Date(dayMs)
-    const dateKey = dayKeyOf(d)
+  const firstDay = new Date(start)
+  firstDay.setHours(0, 0, 0, 0)
+  // 按本地日历日逐日推进（setDate 而非 +86400000），跨夏令时也不会漂移
+  for (let cur = firstDay; cur.getTime() <= nowMs; cur.setDate(cur.getDate() + 1)) {
+    const dateKey = dayKeyOf(cur)
     for (const sl of SLOTS) {
-      const t = atTime(d, sl.slot)
-      if (t <= start && start > 0 && w.clock.lastAdvanceAt > 0) continue
+      const t = atTime(cur, sl.slot)
+      if (t < start) continue
       if (t > nowMs) continue
       const id = `world:${dateKey}:${sl.slot}`
       if (known.has(id)) continue
       const seed = hashStr(id)
       const place = pick(w.worldview.places.map((p) => p.name), seed + 1) || '窗边'
-      const ev = { id, date: dateKey, slot: sl.slot, kind: sl.kind, period: sl.period || '日常', place, text: eventText(sl, w, dateKey, seed), at: t, importance: 0.35 }
+      const ev = { id, date: dateKey, slot: sl.slot, kind: sl.kind, period: sl.period || '日常', place, text: eventText(sl, w, seed), at: t, importance: 0.35 }
       w.journal.push(ev)
       known.add(id)
       created.push(ev)
@@ -203,7 +197,7 @@ export function formatWorldLine(world, now = Date.now(), cap = 240) {
   }
   const head = '【她的世界】'
   const body = lines.join('\n')
-  const out = body.includes('设定：') && shown.length ? `${head}\n${body}` : `${head}\n${body}`
+  const out = `${head}\n${body}`
   const arr = [...out]
   return arr.length <= cap ? out : `${arr.slice(0, Math.max(0, cap - 1)).join('')}…`
 }
