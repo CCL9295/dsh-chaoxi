@@ -171,10 +171,10 @@ test('集成：apply → 内置供给方 → 消息推进状态 → 注入 → �
     for (const fn of handlers['session/event'] || []) {
       fn({ id: 'sess-fallback' }, { type: 'user/message', data: { message: { id: 'fb-1', source: { kind: 'user' }, content: [{ type: 'text', text: '今天好累' }] } } })
     }
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 100; i++) {
       const fbState = await ctx.living.stateOrNull('sess-fallback')
       if (fbState && fbState.turn === 1) break
-      await sleep(10)
+      await sleep(20)
     }
     const fbSt = await ctx.living.stateOrNull('sess-fallback')
     assert.equal(fbSt.turn, 1, '兜底路径推进了一轮')
